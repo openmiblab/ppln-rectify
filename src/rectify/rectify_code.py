@@ -9,9 +9,10 @@ This module processes a colorectal DISCO/DCE-MRI dataset through the following s
 5. Performs motion correction on VFA and DCE series using mdreg.
 6. Computes ADC maps using DICOM stored b-values in DWI images
 7. Fits VFA data to compute R1 and S0 maps.
-8. Aligns VFA-derived maps with DCE data space.
-9. Conducts ROI-based analysis using both model-free and model-based approaches.
-10. Performs pixel-wise pharmacokinetic modeling using model-free and model-based methods.
+8. Performs first and second order radiomics and texture analysis on S0 and R1 healthy tissues and tumours and plots histograms .
+9. Aligns VFA-derived maps with DCE data space.
+10. Conducts ROI-based analysis using both model-free and model-based approaches.
+11. Performs pixel-wise pharmacokinetic modeling using model-free and model-based methods.
 
 How to use:
 1. Define a virtual envronment and install the requirements.
@@ -25,6 +26,8 @@ import json
 import re
 from collections import defaultdict
 import numpy as np
+import numpyradiomics as npr
+from numpyradiomics import firstorder_units
 import dcmri as dc #for dce images
 import napari #useful software for viewing and manually editing images (2D, 3D, and 4D)
 import matplotlib.pyplot as plt
@@ -60,6 +63,46 @@ def setup_path(datapath, build_path, subj):
         "maps": maps,
         "masks": masks,
     }
+
+
+def get_patient_ID(datapath):
+    """Return the single Patient ID found across DICOM series in datapath."""
+    if not os.path.isdir(datapath):
+        raise ValueError(f"DICOM folder does not exist: {datapath}.")
+
+    patient_ids = set()
+    def raise_walk_error(error):
+        raise error
+
+    for directory, subdirectories, filenames in os.walk(
+        datapath, onerror=raise_walk_error
+    ):
+        subdirectories.sort()
+        dicom_files = sorted(
+            filename for filename in filenames if filename.lower().endswith(".dcm")
+        )
+        if not dicom_files:
+            continue
+
+        dataset = pydicom.dcmread(
+            os.path.join(directory, dicom_files[0]),
+            stop_before_pixels=True,
+            specific_tags=["PatientID"],
+        )
+        patient_id = str(getattr(dataset, "PatientID", "")).strip()
+        if patient_id:
+            patient_ids.add(patient_id)
+
+    if not patient_ids:
+        raise ValueError(f"DICOM file {files[0]} has no PatientID.")
+    if len(patient_ids) != 1:
+        raise ValueError(
+            f"Expected one PatientID in {datapath}; found {len(patient_ids)}."
+        )
+
+    return patient_ids.pop()
+
+
 
 def draw_mask(array: np.ndarray, mask=None, name='ROI', contrast_limits=None) -> np.ndarray: #drawing the mask is kept the same: useful for all types of images
     # Ensure it's a numpy array
@@ -507,27 +550,55 @@ def compute_descriptive_maps(data, maps):
     print('Finished computing descriptive maps. Maps are saved in the MAPS series.')
 
 
-def autosegment_colorectal(maps, masks): #comment out the colorectal section: go to section 3 for colorectal orgns
+_TOTAL_MR_STRUCTURES = {
+    13: 'small_bowel',
+    14: 'duodenum',
+    15: 'colon',
+    16: 'urinary_bladder',
+    17: 'prostate',
+}
 
-# --- 3. Draw colorectal organs on baseline image
+_TOTAL_MR_COLORS = {
+    'small_bowel': 'red',
+    'duodenum': 'cyan',
+    'colon': 'lime',
+    'urinary_bladder': 'magenta',
+    'prostate': 'yellow',
+}
+
+
+def autosegment_colorectal(maps, masks):
+    """Run total_mr and save its label volume and selected organ masks."""
     ref_series = maps + ['Sb']
     ref_vol = db.volume(ref_series) 
 
-    # Create label and save
+    from totalsegmentator.map_to_binary import class_map
+
+    total_mr_labels = class_map['total_mr']
+    for label_value, expected_name in _TOTAL_MR_STRUCTURES.items():
+        actual_name = total_mr_labels.get(label_value)
+        if actual_name != expected_name:
+            raise ValueError(
+                f"total_mr label {label_value} is {actual_name!r}, "
+                f"expected {expected_name!r}."
+            )
+
     label_vol = miblab.totseg(ref_vol, cutoff=0.01, task='total_mr', device='cpu')
     total_mr_series = masks + ['total_mr']
     db.delete(total_mr_series, not_exists_ok=True) 
+    if not db.series(masks[:3]):
+        db.delete(masks[:3], not_exists_ok=True)
+    db.delete(total_mr_series, not_exists_ok=True) 
     db.write_volume(label_vol, total_mr_series, ref=ref_series)
 
-    # Create individual masks for key structures
-    total_mr = class_map['total_mr']
-    for label_value in [20]: #index for colon RECTUM NOT INCLUDED
-        mask_arr = np.where(label_vol.values==label_value, 1, 0).astype(np.int16)
-        mask_series = masks + [total_mr[label_value]]
+    for label_value in _TOTAL_MR_STRUCTURES:
+        mask_name = total_mr_labels[label_value]
+        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.uint8)
+        mask_series = masks + [mask_name]
         db.delete(mask_series, not_exists_ok=True) 
         db.write_volume((mask_arr, label_vol.affine), mask_series, ref=ref_series)
 
-    print('Finished automatic segmentation of colorectal system. Masks are saved in the MASKS series.')
+    print('Finished TotalSegmentator total_mr segmentation and saved the selected organ masks.')
 
 
 def edit_autosegmented_colorectal(maps, masks):
@@ -537,7 +608,7 @@ def edit_autosegmented_colorectal(maps, masks):
     ref_vol = db.volume(ref_series) 
 
     # Edit  ROIs
-    masks_to_edit = ['colon']
+    masks_to_edit = ['small_bowel', 'duodenum', 'colon', 'urinary_bladder', 'prostate']
     for mask in masks_to_edit:
         mask_array = db.volume(masks + [mask]).values
         mask_array = draw_mask(ref_vol.values, mask=mask_array, name=mask)
@@ -1100,8 +1171,8 @@ def print_r1s0_maps(r1_vol, s0_vol, imagepath):
     fig.savefig(os.path.join(imagepath, 'R1_S0_slices_scaled.png'))
     plt.show()
 
-
-def s0guide(s0_vol): 'print labelled grid in notebook to decide on thresholding'
+def s0guide(s0_vol):
+    """Print a labelled grid to help choose S0 thresholds."""
     s0 = np.asarray(s0_vol.values)
     if s0.ndim != 3:
         raise ValueError("S0 volume must be three-dimensional.")
@@ -1194,7 +1265,49 @@ def s0_3d_mask(r1_vol, s0_vol, IMAGEPATH):
     print(f"Bottom 5% Healthy Tissue S0 = {s0htfeats['05Percentile']:.4f}", units['05Percentile'])
 
 
-def r1_3d_stats(r1_vol, s0_vol): #get r1 features in the same masks as tumnour and healthy tissue as s0
+def _total_mr_masks_in_sb_space(r1_vol, s0_vol, maps, masks):
+    """Align R1/S0 and TotalSegmentator masks to Sb space."""
+    reference_vol = db.volume(maps + ['Sb'])
+    r1_on_sb = r1_vol.slice_like(reference_vol)
+    s0_on_sb = s0_vol.slice_like(reference_vol)
+    reference_shape = np.asarray(reference_vol.values).shape
+    r1_on_sb_values = np.asarray(r1_on_sb.values)
+    s0_on_sb_values = np.asarray(s0_on_sb.values)
+
+    if r1_on_sb_values.shape != reference_shape:
+        raise ValueError(
+            f"Aligned R1 shape {r1_on_sb_values.shape} does not match "
+            f"Sb shape {reference_shape}."
+        )
+    if s0_on_sb_values.shape != reference_shape:
+        raise ValueError(
+            f"Aligned S0 shape {s0_on_sb_values.shape} does not match "
+            f"Sb shape {reference_shape}."
+        )
+    if not np.allclose(r1_on_sb.affine, reference_vol.affine):
+        raise ValueError("Aligned R1 and Sb have different affines.")
+    if not np.allclose(s0_on_sb.affine, reference_vol.affine):
+        raise ValueError("Aligned S0 and Sb have different affines.")
+
+    mask_arrays = {}
+    for mask_name in _TOTAL_MR_STRUCTURES.values():
+        mask_vol = db.volume(masks + [mask_name])
+        mask = np.asarray(mask_vol.values) > 0
+        if mask.shape != reference_shape:
+            raise ValueError(
+                f"Mask {mask_name!r} shape {mask.shape} does not match "
+                f"Sb shape {reference_shape}."
+            )
+        if not np.allclose(mask_vol.affine, reference_vol.affine):
+            raise ValueError(
+                f"Mask {mask_name!r} and Sb have different affines."
+            )
+        mask_arrays[mask_name] = mask
+
+    return r1_on_sb_values, s0_on_sb_values, mask_arrays, reference_vol
+
+
+def r1_3d_stats(r1_vol, s0_vol, maps, masks): #get r1 features in the same masks as tumnour and healthy tissue as s0
 
     r1 = np.asarray(r1_vol.values)
     s0 = np.asarray(s0_vol.values)
@@ -1238,39 +1351,89 @@ def r1_3d_stats(r1_vol, s0_vol): #get r1 features in the same masks as tumnour a
         for key, label in feature_labels.items():
             print(f"{label} R1 in {region} = {features[key]:.4f}", r1units[key])
 
+    r1_on_sb, _, total_mr_masks, _ = _total_mr_masks_in_sb_space(
+        r1_vol, s0_vol, maps, masks
+    )
+    for mask_name, mask in total_mr_masks.items():
+        if not np.any(mask):
+            print(f"Skipping {mask_name} R1 statistics: mask contains no voxels.")
+            continue
+        valid_mask = mask & np.isfinite(r1_on_sb)
+        if not np.any(valid_mask):
+            print(f"Skipping {mask_name} R1 statistics: no finite R1 values.")
+            continue
+        if np.count_nonzero(valid_mask) != np.count_nonzero(mask):
+            excluded = np.count_nonzero(mask) - np.count_nonzero(valid_mask)
+            print(f"Excluding {excluded} non-finite R1 voxels from {mask_name}.")
 
-def r1s0_hist(r1_vol, s0_vol, imagepath): #plot, print and save histograms
+        features = npr.firstorder(
+            r1_on_sb, valid_mask,
+            voxelVolume=1, binWidth=5, voxelArrayShift=0, extend=True,
+        )
+        print(f"\nR1 statistics in {mask_name}")
+        for key, label in feature_labels.items():
+            print(f"{label} R1 in {mask_name} = {features[key]:.4f}", r1units[key])
+
+
+def r1s0_hist(r1_vol, s0_vol, imagepath, maps, masks): #plot, print and save histograms
     r1 = np.asarray(r1_vol.values)
     s0 = np.asarray(s0_vol.values)
     if r1.shape != s0.shape:
         raise ValueError(f"S0 shape {s0.shape} does not match R1 shape {r1.shape}.")
 
     s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(s0)
-    histogram_values = [
-        s0[s0_tumour_mask & np.isfinite(s0)],
-        s0[s0_ht_mask & np.isfinite(s0)],
-        r1[s0_tumour_mask & np.isfinite(r1)],
-        r1[s0_ht_mask & np.isfinite(r1)],
-    ]
-    histogram_names = [
-        "S0 Tumour",
-        "S0 Healthy Tissue",
-        "R1 Tumour",
-        "R1 Healthy Tissue",
-    ]
-    histogram_colors = ["gold", "gold", "purple", "purple"]
-    histogram_units = [
-        "S0 (Arbitrary Units)",
-        "S0 (Arbitrary Units)",
-        "R1 (/s)",
-        "R1 (/s)",
-    ]
-    histogram_maxima = [18000, 18000, 10, 10]
-    number_of_bins = 300
+    r1_on_sb, s0_on_sb, total_mr_masks, sb_reference_vol = _total_mr_masks_in_sb_space(
+        r1_vol, s0_vol, maps, masks
+    )
+    adc_vol = db.volume(maps + ['ADC'])
+    adc_on_vfa = adc_vol.slice_like(s0_vol)
+    adc_on_vfa_values = np.asarray(adc_on_vfa.values)
+    if adc_on_vfa_values.shape != s0.shape:
+        raise ValueError(
+            f"Aligned ADC shape {adc_on_vfa_values.shape} does not match "
+            f"VFA shape {s0.shape}."
+        )
+    if not np.allclose(adc_on_vfa.affine, s0_vol.affine):
+        raise ValueError("Aligned ADC and VFA S0 have different affines.")
 
-    for name, values in zip(histogram_names, histogram_values):
-        if values.size == 0:
-            raise ValueError(f"No finite voxel values found for {name}.")
+    adc_on_sb = adc_vol.slice_like(sb_reference_vol)
+    adc_on_sb_values = np.asarray(adc_on_sb.values)
+    sb_shape = np.asarray(sb_reference_vol.values).shape
+    if adc_on_sb_values.shape != sb_shape:
+        raise ValueError(
+            f"Aligned ADC shape {adc_on_sb_values.shape} does not match "
+            f"Sb shape {sb_shape}."
+        )
+    if not np.allclose(adc_on_sb.affine, sb_reference_vol.affine):
+        raise ValueError("Aligned ADC and Sb have different affines.")
+
+    histogram_regions = [
+        (
+            "Tumour",
+            {"S0": s0, "R1": r1, "ADC": adc_on_vfa_values},
+            s0_tumour_mask,
+        ),
+        (
+            "Healthy Tissue",
+            {"S0": s0, "R1": r1, "ADC": adc_on_vfa_values},
+            s0_ht_mask,
+        ),
+    ]
+    histogram_regions.extend(
+        (
+            mask_name,
+            {"S0": s0_on_sb, "R1": r1_on_sb, "ADC": adc_on_sb_values},
+            mask,
+        )
+        for mask_name, mask in total_mr_masks.items()
+    )
+    histogram_metrics = (
+        ("S0", "S0 (Arbitrary Units)", 18000),
+        ("R1", "R1 (/s)", 10),
+        ("ADC", "ADC (mm^2/s)", None),
+    )
+    metric_colors = {"S0": "gold", "R1": "red", "ADC": "blue"}
+    number_of_bins = 300
 
     def make_histogram_bins(values, max_value):
         if max_value is None:
@@ -1284,49 +1447,58 @@ def r1s0_hist(r1_vol, s0_vol, imagepath): #plot, print and save histograms
             )
         return np.linspace(lower_limit, max_value, number_of_bins + 1)
 
-    histogram_bins = [
-        make_histogram_bins(values, max_value)
-        for values, max_value in zip(histogram_values, histogram_maxima)
-    ]
+    fig, axes = plt.subplots(
+        len(histogram_regions), len(histogram_metrics),
+        figsize=(18, 4 * len(histogram_regions)),
+        squeeze=False,
+    )
+    for row, (region, metric_data, mask) in enumerate(histogram_regions):
+        for column, (metric, units, max_value) in enumerate(histogram_metrics):
+            ax = axes[row, column]
+            image = metric_data[metric]
+            valid_voxels = mask & np.isfinite(image)
+            if metric == "ADC":
+                valid_voxels &= image != 0
+            values = image[valid_voxels]
+            ax.set_title(f"{region} {metric}")
+            ax.set_xlabel(units)
+            ax.set_ylabel("Voxels")
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-    for ax, name, values, color, units, bins, max_value in zip(
-        axes.flat,
-        histogram_names,
-        histogram_values,
-        histogram_colors,
-        histogram_units,
-        histogram_bins,
-        histogram_maxima,
-    ):
-        ax.hist(values, bins=bins, color=color, alpha=0.75)
-        ax.set_title(name)
-        ax.set_xlabel(units)
-        ax.set_ylabel("Voxels")
+            if values.size == 0:
+                ax.text(
+                    0.5, 0.5, "No finite voxels",
+                    transform=ax.transAxes,
+                    ha="center", va="center",
+                )
+                continue
 
-        stats_text = (
-            f"Mean = {np.mean(values):.2f}\n"
-            f"Median = {np.median(values):.2f}\n"
-            f"1σ = {np.std(values):.2f}\n"
-            f"Bottom 5% = {np.percentile(values, 5):.2f}\n"
-            f"Bottom 10% = {np.percentile(values, 10):.2f}\n"
-            f"Top 10% = {np.percentile(values, 90):.2f}\n"
-            f"Top 5% = {np.percentile(values, 95):.2f}\n"
-            f"Volume = {values.size:,} Voxels"
-        )
-        ax.text(
-            0.98, 0.97, stats_text,
-            transform=ax.transAxes,
-            ha="right", va="top",
-            fontsize=8,
-            bbox={"facecolor": "white", "alpha": 0.85, "boxstyle": "round"},
-        )
-        if max_value is not None:
-            ax.set_xlim(right=max_value)
+            bins = make_histogram_bins(values, max_value)
+            ax.hist(values, bins=bins, color=metric_colors[metric], alpha=0.75)
+            stats_text = (
+                f"Mean = {np.mean(values):.2f}\n"
+                f"Median = {np.median(values):.2f}\n"
+                f"1σ = {np.std(values):.2f}\n"
+                f"Bottom 5% = {np.percentile(values, 5):.2f}\n"
+                f"Bottom 10% = {np.percentile(values, 10):.2f}\n"
+                f"Top 10% = {np.percentile(values, 90):.2f}\n"
+                f"Top 5% = {np.percentile(values, 95):.2f}\n"
+                f"Volume = {values.size:,} Voxels"
+            )
+            ax.text(
+                0.98, 0.97, stats_text,
+                transform=ax.transAxes,
+                ha="right", va="top",
+                fontsize=8,
+                bbox={"facecolor": "white", "alpha": 0.85, "boxstyle": "round"},
+            )
+            if max_value is not None:
+                ax.set_xlim(right=max_value)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(imagepath, "rectify_histograms.png"))
-    plt.show()
+    histogram_path = os.path.join(imagepath, "rectify_histograms.png")
+    fig.savefig(histogram_path)
+    display(Image(filename=histogram_path))
+    plt.close(fig)
 
 
 def show_s0_3d_mask(s0_vol, imagepath): #show the masks on regular vfa images (mainly used for debugging and improving the mask, still honing the exact numbers)
@@ -1388,6 +1560,99 @@ def show_s0_3d_mask(s0_vol, imagepath): #show the masks on regular vfa images (m
     plt.show()
 
 
+def show_total_mr_masks_on_vfa(maps, masks, imagepath):
+    """Overlay total_mr masks on the VFA S0 map aligned to DCE space."""
+    from matplotlib.colors import ListedColormap
+
+    s0_vol = db.volume(maps + ['S0_vfa_on_dce'])
+    s0 = np.asarray(s0_vol.values)
+    if s0.ndim != 3:
+        raise ValueError("Aligned VFA S0 volume must be three-dimensional.")
+
+    finite_values = s0[np.isfinite(s0)]
+    if finite_values.size == 0:
+        raise ValueError("Aligned VFA S0 volume contains no finite values.")
+    vmax = float(np.percentile(finite_values, 99))
+    if vmax <= 0:
+        raise ValueError("Aligned VFA S0 volume has no positive display range.")
+
+    colors = {
+        'small_bowel': 'red',
+        'duodenum': 'cyan',
+        'colon': 'lime',
+        'urinary_bladder': 'magenta',
+        'prostate': 'yellow',
+    }
+    mask_volumes = {}
+    for mask_name in _TOTAL_MR_STRUCTURES.values():
+        mask_vol = db.volume(masks + [mask_name])
+        mask = np.asarray(mask_vol.values) > 0
+        if mask.shape != s0.shape:
+            raise ValueError(
+                f"Mask {mask_name!r} shape {mask.shape} does not match "
+                f"aligned VFA S0 shape {s0.shape}."
+            )
+        if not np.allclose(mask_vol.affine, s0_vol.affine):
+            raise ValueError(
+                f"Mask {mask_name!r} and aligned VFA S0 have different affines."
+            )
+        mask_volumes[mask_name] = mask
+
+    fig, axes = plt.subplots(
+        len(mask_volumes), 3,
+        figsize=(15, 3.5 * len(mask_volumes)),
+        squeeze=False,
+    )
+    for row, (mask_name, mask) in enumerate(mask_volumes.items()):
+        populated_slices = np.flatnonzero(np.any(mask, axis=(0, 1)))
+        if populated_slices.size == 0:
+            axes[row, 0].imshow(s0[:, :, 0].T, cmap='gray', origin='upper', vmin=0, vmax=vmax)
+            axes[row, 0].set_title(f"{mask_name} — empty mask")
+            axes[row, 0].axis('off')
+            for ax in axes[row, 1:]:
+                ax.axis('off')
+            continue
+
+        selected_positions = np.unique(
+            np.linspace(
+                0,
+                populated_slices.size - 1,
+                min(3, populated_slices.size),
+                dtype=int,
+            )
+        )
+        selected_slices = populated_slices[selected_positions]
+        for column, ax in enumerate(axes[row]):
+            if column >= selected_slices.size:
+                ax.axis('off')
+                continue
+            slice_index = selected_slices[column]
+            ax.imshow(
+                s0[:, :, slice_index].T,
+                cmap='gray',
+                origin='upper',
+                vmin=0,
+                vmax=vmax,
+            )
+            mask_slice = mask[:, :, slice_index].T
+            overlay = np.ma.masked_where(~mask_slice, mask_slice)
+            ax.imshow(
+                overlay,
+                cmap=ListedColormap([colors[mask_name]]),
+                alpha=0.45,
+                origin='upper',
+                vmin=0,
+                vmax=1,
+            )
+            ax.set_title(f"{mask_name} — slice {slice_index}")
+            ax.axis('off')
+
+    fig.suptitle("TotalSegmentator masks on aligned VFA S0")
+    fig.tight_layout()
+    fig.savefig(os.path.join(imagepath, 'total_mr_masks_on_vfa.png'))
+    plt.show()
+
+
 def vfa_fit(maps):
     R1_series = maps + ['R1_vfa'] #adding the new maps to exisrting maps (should be empty initially)
     S0_series = maps + ['S0_vfa']
@@ -1401,7 +1666,7 @@ def vfa_fit(maps):
     vfa_array = vfa_volume.values #signal value array
     fa_deg = vfa_volume.coords[0] #flip angle should be first
     S0_max = 10 * np.amax(vfa_array) / np.sin(np.deg2rad(np.min(fa_deg))) #largest signal divided by smallest flip angle in radians
-    R1_max = 40 # corresponds to a min T1 of 0.1 should maybe change this? ask about it
+    R1_max = 6 # corresponds to a min T1 of 0.1 should maybe change this? ask about it
     bounds = ([0,0], [R1_max, S0_max])
     
     # Compute linear and save results
@@ -1854,9 +2119,9 @@ if __name__=='__main__':
     #TOTAL_MR = class_map['total_mr']
 
     #harmonize_dce_data(DATAPATH, DATA)
-    harmonize_vfa_data_v2(DATAPATH, DATA)
+    #harmonize_vfa_data_v2(DATAPATH, DATA)
     #harmonize_dce_data_v2(DATAPATH, resultspath)
-
+    #get_patient_ID(DATAPATH)
     # harmonize_data(DATAPATH, DATA)
     # compute_descriptive_maps(DATA, MAPS)
     # adc_map(DATAPATH, MAPS)
