@@ -157,6 +157,20 @@ def draw_mask_notebook(array: np.ndarray, mask=None, name='ROI', contrast_limits
 
     return mask.T
 
+def demo_overlay(datapath, build_path):
+    # Put the DWI on top of teh Ax T2
+    ax_t2_series = db.series(datapath, desc="Ax T2 frFSE")[0]
+    dwi_series = db.series(datapath, desc='Ax DWI')[0]
+
+    ax_t2_volume = db.volume(ax_t2_series)
+    dwi_volume = db.volume(dwi_series)
+
+    aligned_dwi_volume = dwi_volume.slice_like(ax_t2_volume)
+
+    # Get the aligned values:
+    original_dwi_array = dwi_volume.values
+    dwi_array_on_t2 = aligned_dwi_volume.values
+
 
 def manually_segment_ax_t2(datapath, build_path):
     import math
@@ -169,6 +183,7 @@ def manually_segment_ax_t2(datapath, build_path):
         )
 
     ax_t2_volume = db.volume(ax_t2_series[0]) #convert series to 3D volume
+
     ax_t2_stack = np.asarray(ax_t2_volume.values.T) #asarray changes the volume to a numpy array then transpose so the numpy array is slices first (slice, row, column) so slices can be segmented iteratively
     if ax_t2_stack.ndim != 3: #Ensures all 3 dimensions (i.e. multiple slices) are used
         raise ValueError(
