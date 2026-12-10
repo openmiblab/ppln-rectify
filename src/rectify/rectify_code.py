@@ -95,13 +95,16 @@ def get_patient_ID(datapath):
             patient_ids.add(patient_id)
 
     if not patient_ids:
-        raise ValueError(f"DICOM file {files[0]} has no PatientID.")
+        raise ValueError(f"No DICOM PatientID found in {datapath}.")
     if len(patient_ids) != 1:
         raise ValueError(
             f"Expected one PatientID in {datapath}; found {len(patient_ids)}."
         )
 
     return patient_ids.pop()
+
+
+get_dicom_patient_id = get_patient_ID
 
 
 
@@ -594,7 +597,7 @@ def autosegment_colorectal(maps, masks):
 
     for label_value in _TOTAL_MR_STRUCTURES:
         mask_name = total_mr_labels[label_value]
-        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.uint8)
+        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.int16)
         mask_series = masks + [mask_name]
         db.delete(mask_series, not_exists_ok=True) 
         db.write_volume((mask_arr, label_vol.affine), mask_series, ref=ref_series)
@@ -1262,6 +1265,7 @@ def s0_3d_mask(
     s0_tumour_high_threshold=7000,
     tumour_roi=(slice(150, 250), slice(200, 300), slice(17, 35)),
     ht_roi=(slice(100, 400), slice(50, 450), slice(1, 50)),
+    glcm_bin_width=25,
 ):
     s0 = np.asarray(s0_vol.values)
     s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(
@@ -1273,6 +1277,11 @@ def s0_3d_mask(
     )
 
     s0tumourfeats = npr.firstorder(s0,s0_tumour_mask,voxelVolume=1,binWidth=5,voxelArrayShift=0,extend=True)
+    glcm_features = npr.glcm(
+        s0,
+        s0_tumour_mask,
+        binWidth=glcm_bin_width,
+    )
 
     units = firstorder_units(intensity_unit='Arbitrary Units',voxel_unit='voxels')
     print(f"Mean S0 in Tumour = {s0tumourfeats['Mean']:.4f}", units['Mean'])
@@ -1283,6 +1292,10 @@ def s0_3d_mask(
     print(f"Top 10% Tumour S0: {s0tumourfeats['90Percentile']:.4f}", units['90Percentile'])
     print(f"Bottom 10% Tumour S0: {s0tumourfeats['10Percentile']:.4f}", units['10Percentile'])
     print(f"Bottom 5% Tumour S0: {s0tumourfeats['05Percentile']:.4f}", units['05Percentile'])
+
+    print("\nGLCM features in Tumour (S0)")
+    for feature_name, feature_value in glcm_features.items():
+        print(f"{feature_name} = {feature_value:.4f}")
 
     s0htfeats = npr.firstorder(s0,s0_ht_mask,voxelVolume=1,binWidth=5,voxelArrayShift=0,extend=True)
     print('') #space
@@ -1768,14 +1781,29 @@ def show_total_mr_masks_on_vfa(maps, masks, imagepath):
     plt.show()
 
 
-def vfa_fit(maps):
+def vfa_fit(maps, data=None):
     R1_series = maps + ['R1_vfa'] #adding the new maps to exisrting maps (should be empty initially)
     S0_series = maps + ['S0_vfa']
     db.delete(R1_series, not_exists_ok=True) #delete duplicates
     db.delete(S0_series, not_exists_ok=True)
     
     # Get input data
-    vfa_series = maps + ['3D-VFA-MOCO']
+    moco_series = maps + ['3D-VFA-MOCO']
+    moco_available = db.series(
+        maps[:3],
+        desc='3D-VFA-MOCO',
+    )
+    if moco_available:
+        vfa_series = moco_series
+    else:
+        data_series = data if data is not None else maps[:2] + ['Data']
+        if not db.series(data_series, desc='3D-VFA'):
+            raise ValueError(
+                f"Neither 3D-VFA-MOCO was found in {maps[:3]} nor 3D-VFA "
+                f"in {data_series}."
+            )
+        vfa_series = data_series + ['3D-VFA']
+        print("Motion-corrected VFA not found; fitting the original 3D-VFA series.")
     vfa_volume = db.volume(vfa_series, 'FlipAngle')
     tr_sec = db.unique('RepetitionTime', vfa_series)[0]/1000 #get the unique repetition time for each series, change from ms to s
     vfa_array = vfa_volume.values #signal value array
