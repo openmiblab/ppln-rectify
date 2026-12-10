@@ -1065,6 +1065,13 @@ def view_vfa_notebook(maps):
     viewer.add_image(vol.values.T, name=map, contrast_limits=[0, 1000])
 
 
+def view_3d_notebook(maps, img='SEmax'):
+    # This assumes a cell has been run with %gui qt
+    vol = db.volume(maps + [img])
+    viewer = napari.Viewer()
+    viewer.add_image(vol.values.T, name=img)
+
+
 def view_adc_notebook(maps):
     adc_vol = db.volume(maps + ['ADC']) #load ADC volume and add ADC to maps so the volume is easy to retrieve for analysis
     positive_adc = adc_vol.values[np.isfinite(adc_vol.values) & (adc_vol.values > 0)] #avoid infinite values and values of 0 and below to not cause errors with log function
