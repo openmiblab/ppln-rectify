@@ -41,6 +41,7 @@ import pydicom
 import pydmr #working with .dmr (dynamic MR) data, a dynamic type of csv flie including ROI curve data, pulse sequence parameters, subject properties, and their standard deviations,  
 #from totalsegmentator.map_to_binary import class_map
 from IPython.display import Image, display
+import pandas as pd
 
 #
 def setup_path(datapath, build_path, subj):
@@ -94,13 +95,16 @@ def get_patient_ID(datapath):
             patient_ids.add(patient_id)
 
     if not patient_ids:
-        raise ValueError(f"DICOM file {files[0]} has no PatientID.")
+        raise ValueError(f"No DICOM PatientID found in {datapath}.")
     if len(patient_ids) != 1:
         raise ValueError(
             f"Expected one PatientID in {datapath}; found {len(patient_ids)}."
         )
 
     return patient_ids.pop()
+
+
+get_dicom_patient_id = get_patient_ID
 
 
 
@@ -608,7 +612,7 @@ def autosegment_colorectal(maps, masks):
 
     for label_value in _TOTAL_MR_STRUCTURES:
         mask_name = total_mr_labels[label_value]
-        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.uint8)
+        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.int16)
         mask_series = masks + [mask_name]
         db.delete(mask_series, not_exists_ok=True) 
         db.write_volume((mask_arr, label_vol.affine), mask_series, ref=ref_series)
@@ -1133,6 +1137,46 @@ def _positive_percentile_vmax(array, percentile=99):
     return float(np.percentile(positive_values, percentile))
 
 
+def _build_s0_3d_masks(
+    s0,
+    s0_tumour_low_threshold=3000,
+    s0_tumour_high_threshold=7000,
+    tumour_roi=(slice(150, 250), slice(200, 300), slice(17, 35)),
+    ht_roi=(slice(100, 400), slice(50, 450), slice(1, 50)),
+):
+    """Build tumour and healthy-tissue masks from S0 thresholds and ROIs."""
+    if s0.ndim != 3:
+        raise ValueError("S0 volume must be three-dimensional.")
+    if s0_tumour_low_threshold >= s0_tumour_high_threshold:
+        raise ValueError(
+            "The low S0 threshold must be less than the high S0 threshold."
+        )
+    if len(tumour_roi) != 3 or len(ht_roi) != 3:
+        raise ValueError(
+            "Tumour and healthy-tissue ROIs must each contain three slices."
+        )
+    if not all(
+        isinstance(roi_slice, slice)
+        for roi_slice in (*tumour_roi, *ht_roi)
+    ):
+        raise TypeError("ROI values must be slice objects.")
+
+    finite = np.isfinite(s0)
+    tumour_roi_mask = np.zeros(s0.shape, dtype=bool)
+    tumour_roi_mask[tumour_roi] = True
+    s0_tumour_mask = tumour_roi_mask & finite & (
+        (s0 <= s0_tumour_low_threshold) | (s0 >= s0_tumour_high_threshold)
+    )
+
+    ht_roi_mask = np.zeros(s0.shape, dtype=bool)
+    ht_roi_mask[ht_roi] = True
+    s0_ht_mask = ht_roi_mask & finite & (
+        (s0 > s0_tumour_low_threshold) & (s0 < s0_tumour_high_threshold)
+    )
+
+    return s0_tumour_mask, s0_ht_mask
+
+
 def print_r1s0_maps(r1_vol, s0_vol, imagepath):
     """Plot fitted R1 and S0 slices with 99th-percentile display limits."""
     r1 = np.asarray(r1_vol.values)
@@ -1228,36 +1272,31 @@ def s0guide(s0_vol):
     plt.show()
 
 
-def _build_s0_3d_masks(s0): #define the threshold and roi boundaries
-    if s0.ndim != 3:
-        raise ValueError("S0 volume must be three-dimensional.")
-
-    s0_tumour_low_threshold = 3000
-    s0_tumour_high_threshold = 7000
-    finite = np.isfinite(s0)
-
-    tumour_roi = np.zeros(s0.shape, dtype=bool)
-    tumour_roi[150:250, 200:300, 17:35] = True #change these (row column slice)
-    s0_tumour_mask = tumour_roi & finite & (
-        (s0 <= s0_tumour_low_threshold) | (s0 >= s0_tumour_high_threshold) #finite and get rid of moderate values
-    )
-
-    ht_roi = np.zeros(s0.shape, dtype=bool)
-    ht_roi[100:400, 50:450, 1:50] = True
-    s0_ht_mask = ht_roi & finite & (
-        (s0 > s0_tumour_low_threshold) & (s0 < s0_tumour_high_threshold)
-    )
-
-    return s0_tumour_mask, s0_ht_mask
-
-
-def s0_3d_mask(r1_vol, s0_vol, IMAGEPATH):
-    
-
+def s0_3d_mask(
+    r1_vol,
+    s0_vol,
+    IMAGEPATH,
+    s0_tumour_low_threshold=3000,
+    s0_tumour_high_threshold=7000,
+    tumour_roi=(slice(150, 250), slice(200, 300), slice(17, 35)),
+    ht_roi=(slice(100, 400), slice(50, 450), slice(1, 50)),
+    glcm_bin_width=25,
+):
     s0 = np.asarray(s0_vol.values)
-    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(s0)
+    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(
+        s0,
+        s0_tumour_low_threshold,
+        s0_tumour_high_threshold,
+        tumour_roi,
+        ht_roi,
+    )
 
     s0tumourfeats = npr.firstorder(s0,s0_tumour_mask,voxelVolume=1,binWidth=5,voxelArrayShift=0,extend=True)
+    glcm_features = npr.glcm(
+        s0,
+        s0_tumour_mask,
+        binWidth=glcm_bin_width,
+    )
 
     units = firstorder_units(intensity_unit='Arbitrary Units',voxel_unit='voxels')
     print(f"Mean S0 in Tumour = {s0tumourfeats['Mean']:.4f}", units['Mean'])
@@ -1268,6 +1307,10 @@ def s0_3d_mask(r1_vol, s0_vol, IMAGEPATH):
     print(f"Top 10% Tumour S0: {s0tumourfeats['90Percentile']:.4f}", units['90Percentile'])
     print(f"Bottom 10% Tumour S0: {s0tumourfeats['10Percentile']:.4f}", units['10Percentile'])
     print(f"Bottom 5% Tumour S0: {s0tumourfeats['05Percentile']:.4f}", units['05Percentile'])
+
+    print("\nGLCM features in Tumour (S0)")
+    for feature_name, feature_value in glcm_features.items():
+        print(f"{feature_name} = {feature_value:.4f}")
 
     s0htfeats = npr.firstorder(s0,s0_ht_mask,voxelVolume=1,binWidth=5,voxelArrayShift=0,extend=True)
     print('') #space
@@ -1322,14 +1365,29 @@ def _total_mr_masks_in_sb_space(r1_vol, s0_vol, maps, masks):
     return r1_on_sb_values, s0_on_sb_values, mask_arrays, reference_vol
 
 
-def r1_3d_stats(r1_vol, s0_vol, maps, masks): #get r1 features in the same masks as tumnour and healthy tissue as s0
+def r1_3d_stats(
+    r1_vol,
+    s0_vol,
+    maps,
+    masks,
+    s0_tumour_low_threshold=3000,
+    s0_tumour_high_threshold=7000,
+    tumour_roi=(slice(150, 250), slice(200, 300), slice(17, 35)),
+    ht_roi=(slice(100, 400), slice(50, 450), slice(1, 50)),
+): #get r1 features in the same masks as tumnour and healthy tissue as s0
 
     r1 = np.asarray(r1_vol.values)
     s0 = np.asarray(s0_vol.values)
     if s0.shape != r1.shape:
         raise ValueError(f"S0 shape {s0.shape} does not match R1 shape {r1.shape}.")
 
-    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(s0)
+    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(
+        s0,
+        s0_tumour_low_threshold,
+        s0_tumour_high_threshold,
+        tumour_roi,
+        ht_roi,
+    )
     for name, mask in (
         ("tumour", s0_tumour_mask),
         ("healthy tissue", s0_ht_mask),
@@ -1390,13 +1448,29 @@ def r1_3d_stats(r1_vol, s0_vol, maps, masks): #get r1 features in the same masks
             print(f"{label} R1 in {mask_name} = {features[key]:.4f}", r1units[key])
 
 
-def r1s0_hist(r1_vol, s0_vol, imagepath, maps, masks): #plot, print and save histograms
+def r1s0_hist(
+    r1_vol,
+    s0_vol,
+    imagepath,
+    maps,
+    masks,
+    s0_tumour_low_threshold=3000,
+    s0_tumour_high_threshold=7000,
+    tumour_roi=(slice(150, 250), slice(200, 300), slice(17, 35)),
+    ht_roi=(slice(100, 400), slice(50, 450), slice(1, 50)),
+): #plot, print and save histograms
     r1 = np.asarray(r1_vol.values)
     s0 = np.asarray(s0_vol.values)
     if r1.shape != s0.shape:
         raise ValueError(f"S0 shape {s0.shape} does not match R1 shape {r1.shape}.")
 
-    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(s0)
+    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(
+        s0,
+        s0_tumour_low_threshold,
+        s0_tumour_high_threshold,
+        tumour_roi,
+        ht_roi,
+    )
     r1_on_sb, s0_on_sb, total_mr_masks, sb_reference_vol = _total_mr_masks_in_sb_space(
         r1_vol, s0_vol, maps, masks
     )
@@ -1516,18 +1590,33 @@ def r1s0_hist(r1_vol, s0_vol, imagepath, maps, masks): #plot, print and save his
     plt.close(fig)
 
 
-def show_s0_3d_mask(s0_vol, imagepath): #show the masks on regular vfa images (mainly used for debugging and improving the mask, still honing the exact numbers)
+def show_s0_3d_mask(
+    s0_vol,
+    imagepath,
+    s0_tumour_low_threshold=3000,
+    s0_tumour_high_threshold=7000,
+    tumour_roi=(slice(150, 250), slice(200, 300), slice(17, 35)),
+    ht_roi=(slice(100, 400), slice(50, 450), slice(1, 50)),
+): #show the masks on regular vfa images (mainly used for debugging and improving the mask, still honing the exact numbers)
     from matplotlib.colors import ListedColormap
 
     s0 = np.asarray(s0_vol.values)
-    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(s0)
+    s0_tumour_mask, s0_ht_mask = _build_s0_3d_masks(
+        s0,
+        s0_tumour_low_threshold,
+        s0_tumour_high_threshold,
+        tumour_roi,
+        ht_roi,
+    )
     finite_values = s0[np.isfinite(s0)]
     if finite_values.size == 0:
         raise ValueError("S0 volume contains no finite values to display.")
 
-    slices_to_show = list(range(17, min(35, s0.shape[2]), 3))
+    slices_to_show = np.flatnonzero(
+        np.any(s0_tumour_mask, axis=(0, 1))
+    )[::3].tolist()
     if not slices_to_show:
-        raise ValueError("S0 volume has no slices in the configured tumour range.")
+        raise ValueError("Tumour mask contains no voxels to display.")
 
     vmax = float(np.percentile(finite_values, 99))
     if vmax <= 0:
@@ -1573,6 +1662,45 @@ def show_s0_3d_mask(s0_vol, imagepath): #show the masks on regular vfa images (m
     fig.tight_layout()
     fig.savefig(os.path.join(imagepath, "s0masks.png"))
     plt.show()
+
+
+def summarize_region(name, mask, s0, r1, adc):
+    mask = np.asarray(mask, dtype=bool)
+    if mask.ndim != 3:
+        raise ValueError(f"{name} mask must be a 3D array.")
+
+    row = {"Region": name}
+    for label, image in (("S0", s0), ("R1", r1), ("ADC", adc)):
+        image = np.asarray(image)
+        if image.shape != mask.shape:
+            raise ValueError(
+                f"{name}: {label} shape {image.shape} does not match mask "
+                f"shape {mask.shape}."
+            )
+
+        values = image[mask & np.isfinite(image)]
+        row[f"{label}_n"] = int(values.size)
+
+        if values.size == 0:
+            row[f"{label}_bottom5%"] = np.nan
+            row[f"{label}_bottom10%"] = np.nan
+            row[f"{label}_mean"] = np.nan
+            row[f"{label}_median"] = np.nan
+            row[f"{label}_top10%"] = np.nan
+            row[f"{label}_top5%"] = np.nan
+            row[f"{label}_std"] = np.nan
+            continue
+
+
+        row[f"{label}_bottom5%"] = float(np.percentile(values, 5))
+        row[f"{label}_bottom10%"] = float(np.percentile(values, 10))    
+        row[f"{label}_mean"] = float(np.mean(values))
+        row[f"{label}_median"] = float(np.median(values))
+        row[f"{label}_top10%"] = float(np.percentile(values, 90))
+        row[f"{label}_top5%"] = float(np.percentile(values, 95))
+        row[f"{label}_std"] = float(np.std(values)) 
+
+    return row
 
 
 def show_total_mr_masks_on_vfa(maps, masks, imagepath):
@@ -1668,14 +1796,29 @@ def show_total_mr_masks_on_vfa(maps, masks, imagepath):
     plt.show()
 
 
-def vfa_fit(maps):
+def vfa_fit(maps, data=None):
     R1_series = maps + ['R1_vfa'] #adding the new maps to exisrting maps (should be empty initially)
     S0_series = maps + ['S0_vfa']
     db.delete(R1_series, not_exists_ok=True) #delete duplicates
     db.delete(S0_series, not_exists_ok=True)
     
     # Get input data
-    vfa_series = maps + ['3D-VFA-MOCO']
+    moco_series = maps + ['3D-VFA-MOCO']
+    moco_available = db.series(
+        maps[:3],
+        desc='3D-VFA-MOCO',
+    )
+    if moco_available:
+        vfa_series = moco_series
+    else:
+        data_series = data if data is not None else maps[:2] + ['Data']
+        if not db.series(data_series, desc='3D-VFA'):
+            raise ValueError(
+                f"Neither 3D-VFA-MOCO was found in {maps[:3]} nor 3D-VFA "
+                f"in {data_series}."
+            )
+        vfa_series = data_series + ['3D-VFA']
+        print("Motion-corrected VFA not found; fitting the original 3D-VFA series.")
     vfa_volume = db.volume(vfa_series, 'FlipAngle')
     tr_sec = db.unique('RepetitionTime', vfa_series)[0]/1000 #get the unique repetition time for each series, change from ms to s
     vfa_array = vfa_volume.values #signal value array
