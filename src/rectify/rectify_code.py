@@ -9,10 +9,9 @@ This module processes a colorectal DISCO/DCE-MRI dataset through the following s
 5. Performs motion correction on VFA and DCE series using mdreg.
 6. Computes ADC maps using DICOM stored b-values in DWI images
 7. Fits VFA data to compute R1 and S0 maps.
-8. Performs first and second order radiomics and texture analysis on S0 and R1 healthy tissues and tumours and plots histograms .
-9. Aligns VFA-derived maps with DCE data space.
-10. Conducts ROI-based analysis using both model-free and model-based approaches.
-11. Performs pixel-wise pharmacokinetic modeling using model-free and model-based methods.
+8. Aligns VFA-derived maps with DCE data space.
+9. Conducts ROI-based analysis using both model-free and model-based approaches.
+10. Performs pixel-wise pharmacokinetic modeling using model-free and model-based methods.
 
 How to use:
 1. Define a virtual envronment and install the requirements.
@@ -39,74 +38,9 @@ import mdreg #motion correction - particularly useful for non-breathold lung sca
 import vreg #Facilitate alignment and slicing of 3D (and hence 4D with other packages) datasets with different positions and orientations.
 import pydicom
 import pydmr #working with .dmr (dynamic MR) data, a dynamic type of csv flie including ROI curve data, pulse sequence parameters, subject properties, and their standard deviations,  
-#from totalsegmentator.map_to_binary import class_map
 from IPython.display import Image, display
-import pandas as pd
 
 #
-def setup_path(datapath, build_path, subj):
-    imagepath = os.path.join(build_path, "images")
-    checkpointspath = os.path.join(build_path, "checkpoints")
-    os.makedirs(imagepath, exist_ok=True)
-    os.makedirs(checkpointspath, exist_ok=True)
-
-    resultspath = os.path.join(build_path, "dicom")
-    data = [resultspath, subj, "Data"]
-    maps = [resultspath, subj, "Maps"]
-    masks = [resultspath, subj, "Masks"]
-
-    return {
-        "datapath": datapath,
-        "imagepath": imagepath,
-        "checkpointspath": checkpointspath,
-        "resultspath": resultspath,
-        "data": data,
-        "maps": maps,
-        "masks": masks,
-    }
-
-
-def get_patient_ID(datapath):
-    """Return the single Patient ID found across DICOM series in datapath."""
-    if not os.path.isdir(datapath):
-        raise ValueError(f"DICOM folder does not exist: {datapath}.")
-
-    patient_ids = set()
-    def raise_walk_error(error):
-        raise error
-
-    for directory, subdirectories, filenames in os.walk(
-        datapath, onerror=raise_walk_error
-    ):
-        subdirectories.sort()
-        dicom_files = sorted(
-            filename for filename in filenames if filename.lower().endswith(".dcm")
-        )
-        if not dicom_files:
-            continue
-
-        dataset = pydicom.dcmread(
-            os.path.join(directory, dicom_files[0]),
-            stop_before_pixels=True,
-            specific_tags=["PatientID"],
-        )
-        patient_id = str(getattr(dataset, "PatientID", "")).strip()
-        if patient_id:
-            patient_ids.add(patient_id)
-
-    if not patient_ids:
-        raise ValueError(f"No DICOM PatientID found in {datapath}.")
-    if len(patient_ids) != 1:
-        raise ValueError(
-            f"Expected one PatientID in {datapath}; found {len(patient_ids)}."
-        )
-
-    return patient_ids.pop()
-
-
-get_dicom_patient_id = get_patient_ID
-
-
 
 def draw_mask(array: np.ndarray, mask=None, name='ROI', contrast_limits=None) -> np.ndarray: #drawing the mask is kept the same: useful for all types of images
     # Ensure it's a numpy array
@@ -161,20 +95,6 @@ def draw_mask_notebook(array: np.ndarray, mask=None, name='ROI', contrast_limits
 
     return mask.T
 
-def demo_overlay(datapath, build_path):
-    # Put the DWI on top of teh Ax T2
-    ax_t2_series = db.series(datapath, desc="Ax T2 frFSE")[0]
-    dwi_series = db.series(datapath, desc='Ax DWI')[0]
-
-    ax_t2_volume = db.volume(ax_t2_series)
-    dwi_volume = db.volume(dwi_series)
-
-    aligned_dwi_volume = dwi_volume.slice_like(ax_t2_volume)
-
-    # Get the aligned values:
-    original_dwi_array = dwi_volume.values
-    dwi_array_on_t2 = aligned_dwi_volume.values
-
 
 def manually_segment_ax_t2(datapath, build_path):
     import math
@@ -187,7 +107,6 @@ def manually_segment_ax_t2(datapath, build_path):
         )
 
     ax_t2_volume = db.volume(ax_t2_series[0]) #convert series to 3D volume
-
     ax_t2_stack = np.asarray(ax_t2_volume.values.T) #asarray changes the volume to a numpy array then transpose so the numpy array is slices first (slice, row, column) so slices can be segmented iteratively
     if ax_t2_stack.ndim != 3: #Ensures all 3 dimensions (i.e. multiple slices) are used
         raise ValueError(
@@ -342,323 +261,6 @@ def manually_segment_ax_dwi(datapath, build_path): #add to this if more dwi plan
     return ax_dwi_labels
 
 
-def harmonize_dce_data_v2(datapath, resultspath):
-    dce = db.series(datapath, contains='PERFUSION DISCO')[0]
-    patient_id = dce[1]
-
-    dce_series = [resultspath, patient_id, 'Before', '3D-DCE'] #vfa and dce data both used in rectify
-    db.delete(dce_series, not_exists_ok=True)
-
-    if dce:
-        # Merge DCE into one single series
-        db.copy(dce, dce_series)
-        # Store timing info in acquisition time in seconds (miblab default)
-        acq_time = db.values(dce_series, 'TriggerTime', dims=['SliceLocation', 'TriggerTime'])
-        db.edit(dce_series, {'AcquisitionTime': acq_time/1000}, dims=['SliceLocation', 'TriggerTime'])
-    else:
-        print(
-            "No series containing 'PERFUSION DISCO' was found. "
-            "DCE harmonisation was skipped."
-        )
-
-    print('Finished harmonising available DCE data.')
-
-
-def harmonize_dce_data(datapath, data):
-    dce = db.series(datapath, contains='PERFUSION DISCO')[0]
-
-    dce_series = data + ['3D-DCE'] #vfa and dce data both used in rectify
-    db.delete(dce_series, not_exists_ok=True)
-
-
-    if dce:
-        # Merge DCE into one single series
-        db.copy(dce, dce_series)
-        # Store timing info in acquisition time in seconds (miblab default)
-        acq_time = db.values(dce_series, 'TriggerTime', dims=['SliceLocation', 'TriggerTime'])
-        db.edit(dce_series, {'AcquisitionTime': acq_time/1000}, dims=['SliceLocation', 'TriggerTime'])
-    else:
-        print(
-            "No series containing 'PERFUSION DISCO' was found. "
-            "DCE harmonization was skipped."
-        )
-
-    print('Finished harmonizing available DCE data.')
-
-
-def harmonize_vfa_data(datapath, data):
-
-    all_series = db.series(datapath)
-    fa_series = {}
-    missing_flip_angles = []
-    for fa in [2, 4, 10, 20, 30]: #all present rectify flip angles, these shoudln't need changed
-        matches = [
-            series
-            for series in all_series
-            if re.search(
-                rf'\bflip[\s_]*{fa}(?!\d)',
-                str(series[-1][0]),
-                flags=re.IGNORECASE,
-            )
-            and not str(series[-1][0]).casefold().endswith('_copy')
-        ]
-        if len(matches) == 1:
-            fa_series[fa] = matches[0]
-        elif len(matches) > 1:
-            raise ValueError(
-                f"Found multiple source VFA series for flip angle {fa}: "
-                f"{[series[-1][0] for series in matches]}."
-            )
-        else:
-            missing_flip_angles.append(fa)
-
-    if missing_flip_angles: # applies if even one perfusion flip angle is missing, useful check with fa 4 having a slightly different file name than the others (missing an underscore before the number)
-        raise ValueError(
-            f"No VFA series found for flip angle(s): {missing_flip_angles}."
-        )
-
-    with open(os.path.join(datapath, 'dbtree.json'), encoding='utf-8') as f:
-        dbtree = json.load(f)
-
-    def source_series_label(series):
-        source_files = db.register.files(dbtree, series)
-        if not source_files:
-            raise ValueError(f"No DICOM files found for series: {series}.")
-        series_description = series[-1][0]
-        source_folder = os.path.relpath(source_files[0], datapath).split(os.sep, 1)[0]
-        return (
-            f"SeriesDescription: {series_description}; "
-            f"source folder: {source_folder}"
-        )
-
-    # If the outputs exists, delete them first
-    vfa_series = data + ['3D-VFA']
-    db.delete(vfa_series, not_exists_ok=True)
-
-    # Merge VFA into 1 series to simplify analysis
-    # Write the correct flip angle in each series
-    for fa, source_series in fa_series.items():
-        staged_series = data + [f'3D-VFA-{fa}']
-        db.delete(staged_series, not_exists_ok=True)
-        print(f"Merging {source_series_label(source_series)}")
-        db.copy(source_series, staged_series)
-        db.edit(staged_series, {'FlipAngle':fa})
-        db.move(staged_series, vfa_series)
-
-    print('Finished harmonizing available data. VFA flip angles are merged into one series.')
-
-
-def harmonize_vfa_data_v2(datapath, resultspath, study='Before'):
-
-    expected_fa = [2, 4, 10, 20, 30]
-    missing_fa = []
-    vfa_series = [resultspath, patient_id, study, f'3D-VFA'] 
-    
-    for fa in expected_fa:
-        fa_series = db.series(datapath, contains=f'flip {fa}')
-        if fa_series == []:
-            missing_fa.append(fa)
-        else:
-            fa_series = fa_series[0]
-            patient_id = fa_series[1]
-            new_series = [resultspath, patient_id, study, f'3D-VFA ({fa})'] #vfa and dce data both used in rectify
-            db.copy(fa_series, new_series)
-            db.edit(new_series, {'FlipAngle': fa})
-            db.move(new_series, vfa_series)
-
-    # Note to read as one array
-    # vol = db.volume(vfa_series, 'FlipAngle') # (x, y, z, FA)
-
-    return
-
-
-
-    fa_series = {}
-    missing_flip_angles = []
-    for fa in [2, 4, 10, 20, 30]: #all present rectify flip angles, these shoudln't need changed
-        matches = [
-            series
-            for series in all_vfa_series
-            if re.search(
-                rf'\bflip[\s_]*{fa}(?!\d)',
-                str(series[-1][0]),
-                flags=re.IGNORECASE,
-            )
-            and not str(series[-1][0]).casefold().endswith('_copy')
-        ]
-        if len(matches) == 1:
-            fa_series[fa] = matches[0]
-        elif len(matches) > 1:
-            raise ValueError(
-                f"Found multiple source VFA series for flip angle {fa}: "
-                f"{[series[-1][0] for series in matches]}."
-            )
-        else:
-            missing_flip_angles.append(fa)
-
-    if missing_flip_angles: # applies if even one perfusion flip angle is missing, useful check with fa 4 having a slightly different file name than the others (missing an underscore before the number)
-        raise ValueError(
-            f"No VFA series found for flip angle(s): {missing_flip_angles}."
-        )
-
-    with open(os.path.join(datapath, 'dbtree.json'), encoding='utf-8') as f:
-        dbtree = json.load(f)
-
-    def source_series_label(series):
-        source_files = db.register.files(dbtree, series)
-        if not source_files:
-            raise ValueError(f"No DICOM files found for series: {series}.")
-        series_description = series[-1][0]
-        source_folder = os.path.relpath(source_files[0], datapath).split(os.sep, 1)[0]
-        return (
-            f"SeriesDescription: {series_description}; "
-            f"source folder: {source_folder}"
-        )
-
-    # If the outputs exists, delete them first
-    vfa_series = data + ['3D-VFA']
-    db.delete(vfa_series, not_exists_ok=True)
-
-    # Merge VFA into 1 series to simplify analysis
-    # Write the correct flip angle in each series
-    for fa, source_series in fa_series.items():
-        staged_series = data + [f'3D-VFA-{fa}']
-        db.delete(staged_series, not_exists_ok=True)
-        print(f"Merging {source_series_label(source_series)}")
-        db.copy(source_series, staged_series)
-        db.edit(staged_series, {'FlipAngle':fa})
-        db.move(staged_series, vfa_series)
-
-    print('Finished harmonising available data. VFA flip angles are merged into one series.')
-
-
-
-def harmonize_data(datapath, data):
-
-    harmonize_dce_data(datapath, data)
-    harmonize_vfa_data(datapath, data)
-
-    print('Finished harmonising available data. VFA flip angles are merged into one series and DCE data is harmonised.')
-
-
-def view_dce_notebook(data):
-    # This assumes a cell has been run with %gui qt
-
-    # img, mask = 'S0_vfa_on_dce', "lung_left"
-    # vol = db.volume(MAPS + [img])
-    # mask_vol = db.volume(MASKS + [mask])
-    # draw_mask(vol.values, mask_vol.values, name=mask, contrast_limits=[0, 5000])
-
-    map = '3D-DCE'
-    vol = db.volume(data + [map], 'AcquisitionTime')
-    viewer = napari.Viewer()
-    viewer.add_image(vol.values.T, name=map, contrast_limits=[0, 1000])
-
-def compute_descriptive_maps(data, maps):
-
-    # Compute maps of descriptive parameters and save
-    dce_series = data + ['3D-DCE']
-    dce_data = db.volume(dce_series, 'AcquisitionTime')
-    dce_maps = dc.describe(dce_data.values)
-    for par in dce_maps:
-        par_vol = (dce_maps[par], dce_data.affine)
-        par_series = maps + [par]
-        db.delete(par_series, not_exists_ok=True) 
-        db.write_volume(par_vol, par_series, ref=dce_series)
-
-    print('Finished computing descriptive maps. Maps are saved in the MAPS series.')
-
-
-_TOTAL_MR_STRUCTURES = {
-    13: 'small_bowel',
-    14: 'duodenum',
-    15: 'colon',
-    16: 'urinary_bladder',
-    17: 'prostate',
-}
-
-_TOTAL_MR_COLORS = {
-    'small_bowel': 'red',
-    'duodenum': 'cyan',
-    'colon': 'lime',
-    'urinary_bladder': 'magenta',
-    'prostate': 'yellow',
-}
-
-
-def autosegment_colorectal(maps, masks):
-    """Run total_mr and save its label volume and selected organ masks."""
-    ref_series = maps + ['Sb']
-    ref_vol = db.volume(ref_series) 
-
-    from totalsegmentator.map_to_binary import class_map
-
-    total_mr_labels = class_map['total_mr']
-    for label_value, expected_name in _TOTAL_MR_STRUCTURES.items():
-        actual_name = total_mr_labels.get(label_value)
-        if actual_name != expected_name:
-            raise ValueError(
-                f"total_mr label {label_value} is {actual_name!r}, "
-                f"expected {expected_name!r}."
-            )
-
-    label_vol = miblab.totseg(ref_vol, cutoff=0.01, task='total_mr', device='cpu')
-    total_mr_series = masks + ['total_mr']
-    db.delete(total_mr_series, not_exists_ok=True) 
-    if not db.series(masks[:3]):
-        db.delete(masks[:3], not_exists_ok=True)
-    db.delete(total_mr_series, not_exists_ok=True) 
-    db.write_volume(label_vol, total_mr_series, ref=ref_series)
-
-    for label_value in _TOTAL_MR_STRUCTURES:
-        mask_name = total_mr_labels[label_value]
-        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.int16)
-        mask_series = masks + [mask_name]
-        db.delete(mask_series, not_exists_ok=True) 
-        db.write_volume((mask_arr, label_vol.affine), mask_series, ref=ref_series)
-
-    print('Finished TotalSegmentator total_mr segmentation and saved the selected organ masks.')
-
-
-def edit_autosegmented_colorectal(maps, masks):
-
-    # Edit colorectal on baseline image
-    ref_series = maps + ['Sb']
-    ref_vol = db.volume(ref_series) 
-
-    # Edit  ROIs
-    masks_to_edit = ['small_bowel', 'duodenum', 'colon', 'urinary_bladder', 'prostate']
-    for mask in masks_to_edit:
-        mask_array = db.volume(masks + [mask]).values
-        mask_array = draw_mask(ref_vol.values, mask=mask_array, name=mask)
-        mask_vol = (mask_array, ref_vol.affine)
-        mask_series = masks + [f"{mask}_edited"]
-        db.delete(mask_series, not_exists_ok=True)
-        db.write_volume(mask_vol, mask_series, ref=ref_series)
-
-    print('Finished editing colon segmentations. Edited masks are saved in the MASKS series.')
-
-
-def edit_autosegmented_colorectal_notebook(maps, masks):
-    # Note this may also work in the script, just has not been tested
-    # If it works, can remove the other function and just use this one for both script and notebook
-
-    # Edit colorectal on baseline image
-    ref_series = maps + ['Sb']
-    ref_vol = db.volume(ref_series) 
-
-    # Edit colon ROIs
-    masks_to_edit = ['colon']
-    for mask in masks_to_edit:
-        mask_array = db.volume(masks + [mask]).values
-        mask_array = draw_mask_notebook(ref_vol.values, mask=mask_array, name=mask)
-        mask_vol = (mask_array, ref_vol.affine)
-        mask_series = masks + [f"{mask}_edited"]
-        db.delete(mask_series, not_exists_ok=True)
-        db.write_volume(mask_vol, mask_series, ref=ref_series)
-
-    print('Finished editing colon segmentations. Edited masks are saved in the MASKS series.')
-
 #Defining log fit used in ADC equation, ADC=-(1/b_1-b_0) * log(S_1/S_0)
 #Rearrange to S_1=S_0*e^(-b*ADC) so the slope of log(S_1/S_0) against the b-values gives -ADC
 def _fit_adc(signal, b_values):
@@ -681,196 +283,6 @@ def _fit_adc(signal, b_values):
     adc[valid] = np.maximum(-slope[valid], 0) #sets negative ADC values to 0
     return adc
 
-#Apparent diffusion coefficient maps for dwi images against T2 images
-def adc_map(datapath, maps):
-    """Create an ADC map from the axial DWI series in its native image space."""
-    dwi_series = db.series(datapath, desc='Ax DWI') #will update this to fetch more in later datasets if they have more than one plane of dwi images
-    if len(dwi_series) != 1: #also upadte this when/if >1 dim
-        raise ValueError(
-            f"Expected exactly one series named 'Ax DWI'; found {len(dwi_series)}."
-        )
-    if not db.series(maps[:3]): #chacks resultspath, SUBJ, and 'Maps' are present/valid
-        raise ValueError(
-            "The Maps study is empty. Run compute_descriptive_maps(DATA, MAPS) "
-            "before adc_map so dbdicom can create the ADC series."
-        )
-
-    images_by_slice = defaultdict(lambda: defaultdict(list)) #group image arrays by MRI slice selection gradient
-    baseline_datasets = {}
-    orientation = None #these 3 lines are just starting values changed by images and data
-    pixel_shape = None
-    missing_b_locations = set() #track unknown b-value slices
-    explicit_zero_locations = set() #track slices with b=0
-
-    #read images and check their orientation, ensuring there are no unexpected image rotations 
-    for filename in db.files(dwi_series[0]): 
-        ds = pydicom.dcmread(filename)
-        image_orientation = np.asarray(ds.ImageOrientationPatient, dtype=float)
-        if orientation is None:
-            orientation = image_orientation
-        elif not np.allclose(image_orientation, orientation, atol=1e-5):
-            raise ValueError("Ax DWI images do not share a consistent orientation.")
-
-        #calculate slice position wrt scan direction
-        normal = np.cross(orientation[:3], orientation[3:]) 
-        normal /= np.linalg.norm(normal)
-        slice_location = round(
-            float(np.dot(np.asarray(ds.ImagePositionPatient, dtype=float), normal)),
-            3,
-        )
-
-        #read b and perform checks for 0 and missing values
-        raw_b_value = getattr(ds, 'DiffusionBValue', None)
-        if raw_b_value is None:
-            b_value = 0.0
-            missing_b_locations.add(slice_location)
-        else:
-            b_value = float(raw_b_value)
-            if b_value == 0:
-                explicit_zero_locations.add(slice_location)
-
-        #read pixel data and filter for 2D images only
-        image = dbdataset.pixel_data(ds)
-        if image.ndim != 2:
-            raise ValueError("Ax DWI series must contain single-frame 2D images.")
-        if pixel_shape is None:
-            pixel_shape = image.shape
-        elif image.shape != pixel_shape:
-            raise ValueError("Ax DWI images do not share a consistent matrix size.")
-
-        ##group images in slice and b-value groups
-        images_by_slice[slice_location][b_value].append(image)
-        if b_value == 0:
-            baseline_datasets[slice_location] = ds
-
-    #check each series containsthese slice and b-value groups
-    if not images_by_slice:
-        raise ValueError("The 'Ax DWI' series contains no images.")
-    slice_locations = sorted(images_by_slice)
-    b_values = sorted({b for per_slice in images_by_slice.values() for b in per_slice})
-    if 0.0 not in b_values or len(b_values) < 2:
-        raise ValueError("Ax DWI must contain a b=0 baseline and at least one nonzero b-value.")
-    if missing_b_locations and ( #allows for missing b-value from dicom but not b=0
-        explicit_zero_locations
-        or missing_b_locations != set(slice_locations)
-        or any(len(images_by_slice[location][0.0]) != 1 for location in slice_locations)
-    ):
-        raise ValueError(
-            "Some DWI images lack Diffusion b-Value; they can only be treated as "
-            "b=0 when there is exactly one such image per slice and no explicit b=0 images."
-        )
-
-    #check each slice has the same b-values and repeat counts
-    expected_b_values = set(b_values)
-    replicate_counts = {}
-    for location in slice_locations:
-        per_slice = images_by_slice[location]
-        if set(per_slice) != expected_b_values:
-            raise ValueError("Every DWI slice must contain images for the same b-values.")
-        for b_value in b_values:
-            count = len(per_slice[b_value])
-            if b_value in replicate_counts and replicate_counts[b_value] != count:
-                raise ValueError(
-                    f"Inconsistent number of images for b={b_value:g} across DWI slices."
-                )
-            replicate_counts[b_value] = count
-
-    #ensures a 3D/4D array with >1 slice is used
-    if len(slice_locations) < 2:
-        raise ValueError("At least two DWI slices are required to create a 3D ADC map.")
-    slice_spacing = np.diff(slice_locations)
-    if not np.allclose(slice_spacing, np.median(slice_spacing), rtol=1e-3, atol=1e-3): #relative and absolute tolerance are 0.1% of the mean spacing
-        raise ValueError("Ax DWI slice positions are not regularly spaced.")
-
-    #fit ADC eqn
-    signal_slices = []
-    for location in slice_locations:
-        mean_signals = [
-            np.mean(images_by_slice[location][b_value], axis=0)
-            for b_value in b_values
-        ]
-        signal_slices.append(np.stack(mean_signals, axis=-1))
-    signal = np.stack(signal_slices, axis=2)
-    adc = _fit_adc(signal, b_values)
-
-    #set spatial info
-    first_slice = baseline_datasets[slice_locations[0]]
-    affine = dbdataset.affine(first_slice) #liunear transformation followed by translation
-    if np.dot(affine[:3, 2], normal) < 0: #matrix multiplication of the first 3 rows and 2nd column of the affine matrix with normal matrix
-        adc = adc[:, :, ::-1] #if the directions oppose reverse the order of the ADC slices along the third array axis.
-        affine[:3, 2] *= -1 #reverse direction of affine third-axis vector
-    affine[:3, 2] = normal * float(np.median(slice_spacing)) #set the vector up with the median voxel spacing
-
-    #write volume and delete any exisiing duplicates
-    adc_series = maps + ['ADC']
-    db.delete(adc_series, not_exists_ok=True)
-    db.write_volume((adc, affine), adc_series, verbose=0)
-    print("Finished creating ADC map in native axial DWI space (units: mm^2/s).")
-
-    positive_adc = adc[np.isfinite(adc) & (adc > 0)]
-    if positive_adc.size == 0:
-        raise ValueError("The ADC map contains no positive finite values to display.")
-
-    n_slices = adc.shape[2]
-    n_columns = 4
-    n_rows = (n_slices + n_columns - 1) // n_columns
-
-    def show_slice_grid(vmax, scale_label):
-        fig, axes = plt.subplots(
-            n_rows, n_columns,
-            figsize=(4 * n_columns, 3.5 * n_rows),
-            squeeze=False,
-        )
-        fig.suptitle(f"Axial ADC slices ({scale_label})")
-
-        for i in range(n_slices):
-            ax = axes.flat[i]
-            image = ax.imshow(
-                adc[:, :, i].T,
-                cmap='gray',
-                origin='lower',
-                vmin=0,
-                vmax=vmax,
-            )
-            ax.set_title(f"ADC - slice {i + 1}")
-            ax.axis('off')
-            fig.colorbar(image, ax=ax)
-
-        for ax in axes.flat[n_slices:]:
-            ax.axis('off')
-
-        fig.tight_layout()
-        plt.show()
-
-    show_slice_grid(float(np.max(positive_adc)), "full intensity range")
-    show_slice_grid(
-        float(np.percentile(positive_adc, 99)),
-        "99th percentile scale",
-    )
-
-
-def draw_arterial_inputs_notebook(maps, masks):
-
-    # Draw right heart and pulmonary artery on SEmax
-    ref_series = maps + ['SEmax']
-    ref_vol = db.volume(ref_series) 
-
-    # # Draw right heart for mdreg
-    # # Not used at this stage
-    # roi = 'input'
-    # mask_array = draw_mask(ref_vol.values, name=roi)  
-    # mask_vol = (mask_array, ref_vol.affine)
-    # mask_series = MASKS + [roi]
-    # db.delete(mask_series, not_exists_ok=True)
-    # db.write_volume(mask_vol, mask_series, ref=ref_series)
-
-    # Draw AIF
-    roi = 'pulmonary_artery'
-    mask_array = draw_mask_notebook(ref_vol.values, name=roi)  
-    mask_vol = (mask_array, ref_vol.affine)
-    mask_series = masks + [roi]
-    db.delete(mask_series, not_exists_ok=True)
-    db.write_volume(mask_vol, masks + [roi], ref=ref_series)
 
 
 def vfa_motion_correction(data, maps):
@@ -1065,13 +477,6 @@ def view_vfa_notebook(maps):
     viewer.add_image(vol.values.T, name=map, contrast_limits=[0, 1000])
 
 
-def view_3d_notebook(maps, img='SEmax'):
-    # This assumes a cell has been run with %gui qt
-    vol = db.volume(maps + [img])
-    viewer = napari.Viewer()
-    viewer.add_image(vol.values.T, name=img)
-
-
 def view_adc_notebook(maps):
     adc_vol = db.volume(maps + ['ADC']) #load ADC volume and add ADC to maps so the volume is easy to retrieve for analysis
     positive_adc = adc_vol.values[np.isfinite(adc_vol.values) & (adc_vol.values > 0)] #avoid infinite values and values of 0 and below to not cause errors with log function
@@ -1159,9 +564,7 @@ def _build_s0_3d_masks(
             "The low S0 threshold must be less than the high S0 threshold."
         )
     if len(tumour_roi) != 3 or len(ht_roi) != 3:
-        raise ValueError(
-            "Tumour and healthy-tissue ROIs must each contain three slices."
-        )
+        raise ValueError("Tumour and healthy-tissue ROIs must each contain three slices.")
     if not all(
         isinstance(roi_slice, slice)
         for roi_slice in (*tumour_roi, *ht_roi)
@@ -1237,8 +640,9 @@ def print_r1s0_maps(r1_vol, s0_vol, imagepath):
     fig.savefig(os.path.join(imagepath, 'R1_S0_slices_scaled.png'))
     plt.show()
 
+
 def s0guide(s0_vol):
-    """Print a labelled grid to help choose S0 thresholds."""
+    """Print a labelled grid to help decide on S0 thresholding."""
     s0 = np.asarray(s0_vol.values)
     if s0.ndim != 3:
         raise ValueError("S0 volume must be three-dimensional.")
@@ -1671,45 +1075,6 @@ def show_s0_3d_mask(
     plt.show()
 
 
-def summarize_region(name, mask, s0, r1, adc):
-    mask = np.asarray(mask, dtype=bool)
-    if mask.ndim != 3:
-        raise ValueError(f"{name} mask must be a 3D array.")
-
-    row = {"Region": name}
-    for label, image in (("S0", s0), ("R1", r1), ("ADC", adc)):
-        image = np.asarray(image)
-        if image.shape != mask.shape:
-            raise ValueError(
-                f"{name}: {label} shape {image.shape} does not match mask "
-                f"shape {mask.shape}."
-            )
-
-        values = image[mask & np.isfinite(image)]
-        row[f"{label}_n"] = int(values.size)
-
-        if values.size == 0:
-            row[f"{label}_bottom5%"] = np.nan
-            row[f"{label}_bottom10%"] = np.nan
-            row[f"{label}_mean"] = np.nan
-            row[f"{label}_median"] = np.nan
-            row[f"{label}_top10%"] = np.nan
-            row[f"{label}_top5%"] = np.nan
-            row[f"{label}_std"] = np.nan
-            continue
-
-
-        row[f"{label}_bottom5%"] = float(np.percentile(values, 5))
-        row[f"{label}_bottom10%"] = float(np.percentile(values, 10))    
-        row[f"{label}_mean"] = float(np.mean(values))
-        row[f"{label}_median"] = float(np.median(values))
-        row[f"{label}_top10%"] = float(np.percentile(values, 90))
-        row[f"{label}_top5%"] = float(np.percentile(values, 95))
-        row[f"{label}_std"] = float(np.std(values)) 
-
-    return row
-
-
 def show_total_mr_masks_on_vfa(maps, masks, imagepath):
     """Overlay total_mr masks on the VFA S0 map aligned to DCE space."""
     from matplotlib.colors import ListedColormap
@@ -1726,13 +1091,6 @@ def show_total_mr_masks_on_vfa(maps, masks, imagepath):
     if vmax <= 0:
         raise ValueError("Aligned VFA S0 volume has no positive display range.")
 
-    colors = {
-        'small_bowel': 'red',
-        'duodenum': 'cyan',
-        'colon': 'lime',
-        'urinary_bladder': 'magenta',
-        'prostate': 'yellow',
-    }
     mask_volumes = {}
     for mask_name in _TOTAL_MR_STRUCTURES.values():
         mask_vol = db.volume(masks + [mask_name])
@@ -1756,7 +1114,13 @@ def show_total_mr_masks_on_vfa(maps, masks, imagepath):
     for row, (mask_name, mask) in enumerate(mask_volumes.items()):
         populated_slices = np.flatnonzero(np.any(mask, axis=(0, 1)))
         if populated_slices.size == 0:
-            axes[row, 0].imshow(s0[:, :, 0].T, cmap='gray', origin='upper', vmin=0, vmax=vmax)
+            axes[row, 0].imshow(
+                s0[:, :, 0].T,
+                cmap='gray',
+                origin='upper',
+                vmin=0,
+                vmax=vmax,
+            )
             axes[row, 0].set_title(f"{mask_name} — empty mask")
             axes[row, 0].axis('off')
             for ax in axes[row, 1:]:
@@ -1788,7 +1152,7 @@ def show_total_mr_masks_on_vfa(maps, masks, imagepath):
             overlay = np.ma.masked_where(~mask_slice, mask_slice)
             ax.imshow(
                 overlay,
-                cmap=ListedColormap([colors[mask_name]]),
+                cmap=ListedColormap([_TOTAL_MR_COLORS[mask_name]]),
                 alpha=0.45,
                 origin='upper',
                 vmin=0,
@@ -1831,7 +1195,7 @@ def vfa_fit(maps, data=None):
     vfa_array = vfa_volume.values #signal value array
     fa_deg = vfa_volume.coords[0] #flip angle should be first
     S0_max = 10 * np.amax(vfa_array) / np.sin(np.deg2rad(np.min(fa_deg))) #largest signal divided by smallest flip angle in radians
-    R1_max = 6 # corresponds to a min T1 of 0.1 should maybe change this? ask about it
+    R1_max = 40 # corresponds to a min T1 of 0.1 should maybe change this? ask about it
     bounds = ([0,0], [R1_max, S0_max])
     
     # Compute linear and save results
@@ -2277,16 +1641,16 @@ if __name__=='__main__':
     os.makedirs(IMAGEPATH, exist_ok=True)
     os.makedirs(CHECKPOINTPATH, exist_ok=True)
 
-    SUBJ = 'SheffieldSubject'
+    SUBJ = get_dicom_patient_id(DATAPATH)
     DATA = [resultspath, SUBJ, 'Data']
     MAPS = [resultspath, SUBJ, 'Maps']
     MASKS = [resultspath, SUBJ, 'Masks']
     #TOTAL_MR = class_map['total_mr']
 
     #harmonize_dce_data(DATAPATH, DATA)
-    #harmonize_vfa_data_v2(DATAPATH, DATA)
+    harmonize_vfa_data_v2(DATAPATH, DATA)
     #harmonize_dce_data_v2(DATAPATH, resultspath)
-    #get_patient_ID(DATAPATH)
+
     # harmonize_data(DATAPATH, DATA)
     # compute_descriptive_maps(DATA, MAPS)
     # adc_map(DATAPATH, MAPS)
