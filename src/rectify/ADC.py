@@ -9,7 +9,8 @@ import napari
 import pydicom
 import numpy as np
 
-
+#Defining log fit used in ADC equation, ADC=-(1/b_1-b_0) * log(S_1/S_0)
+#Rearrange to S_1=S_0*e^(-b*ADC) so the slope of log(S_1/S_0) against the b-values gives -ADC
 def _fit_adc(signal, b_values):
     b_values = np.asarray(b_values, dtype=float)
     if signal.shape[-1] != b_values.size or b_values.size < 2:
