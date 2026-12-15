@@ -52,5 +52,5 @@ def run(build, logfile):
 
 if __name__ == '__main__':
 
-    build = r"C:\Users\md1spsx\Documents\Data\rectify"
+    build = r"C:\Users\md1spsx\Documents\Data"
     pipe.run_stage(run, build, PIPELINE, __file__)

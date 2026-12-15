@@ -3,7 +3,6 @@ Create clean database
 """
 from pathlib import Path
 import os
-import shutil
 import zipfile
 
 import logging
@@ -20,7 +19,7 @@ PIPELINE = 'rectify'
 
 def run(build, logfile):
     dir_output = pipe.stage_output_dir(build, PIPELINE, __file__)
-    downloadpath = os.path.join(build, 'rectify', 'stage_1_download', 'RECTIFY')
+    downloadpath = os.path.join(build, PIPELINE, 'stage_1_download', 'RECTIFY')
     if not os.path.exists(downloadpath):
         return
 
@@ -43,7 +42,7 @@ def run(build, logfile):
         # Extract all series of the patient
         for zip_series in all_zip_series:
             with tempfile.TemporaryDirectory() as extract_to:
-                
+
                 # Extract series to a temporary folder
                 try:
                     with zipfile.ZipFile(os.path.join(patient, zip_series), 'r') as zip_ref:
@@ -61,6 +60,6 @@ def run(build, logfile):
 
 
 if __name__ == '__main__':
-    build = r"C:\Users\md1spsx\Documents\Data\rectify"
+    build = r"C:\Users\md1spsx\Documents\Data"
     pipe.run_stage(run, build, PIPELINE, __file__)
 
