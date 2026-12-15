@@ -4,6 +4,7 @@ Create clean database
 import os
 import logging
 
+import numpy as np
 import dbdicom as db
 
 from miblab import pipe
@@ -24,31 +25,36 @@ def run(build, logfile):
             logging.error(f"{dir_input} does not exist")
             return       
 
-    underlay = 'Ax T2 frFSE'
-    overlay = 'SEmax'
-    # Loop over all DCE maps
-    for series_over in db.series(dir_input_maps, desc=overlay):
+    #underlay = 'Ax T2 frFSE'
+    underlays = ['Sag T2 frFSE', 'Ax T2 frFSE', 'Cor T2 frFSE', 'Sag T1 PROPELLER']
+    overlays = ['SEmax', 'SEauc', 'RSEmax', 'RSEauc']
+    for underlay in underlays:
+        for overlay in overlays:
+            # Loop over all DCE maps
+            for series_over in db.series(dir_input_maps, desc=overlay):
 
-        # find corresponding underlay
-        study_under = [dir_input_data] + series_over[1:3]
-        series_under = db.series(study_under, contains=underlay)
-        if series_under == []:
-            logging.error(f"No underlay {underlay} for {series_over[1:]}")
-            continue
-        series_under = series_under[0]
+                # find corresponding underlay
+                study_under = [dir_input_data] + series_over[1:3]
+                series_under = db.series(study_under, contains=underlay)
+                if series_under == []:
+                    logging.error(f"No underlay {underlay} for {series_over[1:]}")
+                    continue
+                series_under = series_under[0]
 
-        # Read data and reslice
-        vol_under = db.volume(series_under)
-        vol_over = db.volume(series_over).slice_like(vol_under)
+                # Read data and reslice
+                vol_under = db.volume(series_under)
+                vol_over = db.volume(series_over).slice_like(vol_under)
 
-        # outputfile
-        png = f"Patient__{series_over[1]}_Study__{series_over[2]}_Series__{series_over[3]}.png"
+                # outputfile
+                png = f"{series_over[1]}_{series_over[2][0]}_{series_over[3][0]}_{underlay}.png"
 
-        volume_to_mosaic(
-            vol_under.values,
-            save_as = os.path.join(dir_output, png),
-            overlay = vol_over.values,
-        )
+                volume_to_mosaic(
+                    vol_under.values,
+                    save_as = os.path.join(dir_output, png),
+                    overlay = vol_over.values,
+                    vmin = 0,
+                    vmax = np.percentile(vol_over.values, 99)
+                )
     
 
 if __name__ == '__main__':

@@ -14,6 +14,8 @@ def volume_to_mosaic(
         save_as = None,
         clip = None,
         overlay: np.ndarray=None,
+        vmin: float | None = None,
+        vmax: float | None = None,
     ) -> np.ndarray:
 
     """
@@ -100,8 +102,8 @@ def volume_to_mosaic(
             canvas_overlay,
             color_scale="inferno",
             alpha = 0.45,
-            vmin = None,
-            vmax = None,
+            vmin = vmin,
+            vmax = vmax,
             threshold = None,
         )
 

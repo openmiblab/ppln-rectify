@@ -23,9 +23,10 @@ def run(build, logfile):
     # Loop over all DCE series
     for series in db.series(dir_input, contains='DISCO'):
         vol = db.volume(series, ['TriggerTime'])
-        maps = dc.describe(vol.values, n0=10)
+        maps = dc.describe(vol.values[...,:60], n0=2)
         for desc, arr in maps.items():
             map_series = [dir_output] + series[1:3] + [desc]
+            db.delete(map_series, not_exists_ok=True)
             db.write_volume((arr, vol.affine), map_series)
 
 
