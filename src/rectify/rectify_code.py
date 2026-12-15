@@ -1045,6 +1045,7 @@ def align_vfa_with_dce(maps, masks):
     db.write_volume((vfa_R1_on_dce_vol.values, dce_Sb_vol.affine), R1_series, ref=dce_series)
 
 
+
 def roi_analysis_model_free(maps, masks, imagepath):
 
     dce_series = maps + ['3D-DCE-MOCO']

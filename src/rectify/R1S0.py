@@ -6,9 +6,10 @@ import numpy as np
 import os
 import miblab
 import numpyradiomics as npr
-import pyradiomics
 import matplotlib.pyplot as plt
-from pyradiomics import firstorder
+from numpyradiomics import dro
+from numpyradiomics import firstorder
+from numpyradiomics import firstorder_units
 import dbdicom as db
 
 
@@ -259,10 +260,10 @@ def s0_3d_mask(
 
     s0tumourfeats = npr.firstorder(s0,s0_tumour_mask,voxelVolume=1,binWidth=5,voxelArrayShift=0,extend=True)
     glcm_features = npr.glcm(
-        s0,
-        s0_tumour_mask,
-        binWidth=glcm_bin_width,
-    )
+    s0,
+    s0_tumour_mask,
+    binCount=64,
+)
 
     units = firstorder_units(intensity_unit='Arbitrary Units',voxel_unit='voxels')
     print(f"Mean S0 in Tumour = {s0tumourfeats['Mean']:.4f}", units['Mean'])

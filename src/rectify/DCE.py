@@ -1,5 +1,8 @@
 """View and edit DCE data"""
 
+import os
+
+import nibabel as nib
 import numpy as np
 import napari
 import miblab 
@@ -136,3 +139,47 @@ def draw_arterial_inputs_notebook(maps, masks):
     mask_series = masks + [roi]
     db.delete(mask_series, not_exists_ok=True)
     db.write_volume(mask_vol, masks + [roi], ref=ref_series)
+
+    #Overlay the DCE map on an anatomical background
+
+def align_t1_with_dce(datapath, maps):
+    t1_series = db.series(datapath, contains='PROPELLER')
+    if len(t1_series) != 1:
+        raise ValueError(
+            f"Expected one T1 PROPELLER series in {datapath!r}; "
+            f"found {len(t1_series)}: {t1_series}"
+        )
+
+    t1_map_series = maps + ['T1_propeller_on_dce']
+    db.delete(t1_map_series, not_exists_ok=True)
+
+    # Slice the anatomical T1 volume on DCE
+    dce_Sb_vol = db.volume(maps + ['Sb'])
+    t1_vol = db.volume(t1_series[0])
+    t1_on_dce_vol = t1_vol.slice_like(dce_Sb_vol)
+
+    # Save aligned T1 volume
+    dce_series = maps + ['3D-DCE-MOCO']
+    db.write_volume(
+        (t1_on_dce_vol.values, dce_Sb_vol.affine),
+        t1_map_series,
+        ref=dce_series,
+    )
+
+    build_path = os.path.dirname(maps[0])
+    os.makedirs(build_path, exist_ok=True)
+    nifti_path = os.path.join(build_path, 'T1_propeller_on_dce.nii.gz')
+    nib.save(
+        nib.Nifti1Image(np.asarray(t1_on_dce_vol.values), dce_Sb_vol.affine),
+        nifti_path,
+    )
+
+    viewer = napari.Viewer()
+    viewer.add_image(dce_Sb_vol.values.T, name='DCE Sb')
+    viewer.add_image(
+        t1_on_dce_vol.values.T,
+        name='T1 PROPELLER on DCE',
+        blending='translucent',
+        opacity=0.5,
+    )
+    napari.run()

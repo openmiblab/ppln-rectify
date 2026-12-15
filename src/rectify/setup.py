@@ -4,12 +4,18 @@
 
 import os
 import json
+import shutil
 import sys
+import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import miblab
 import pydicom
+
+
+DOWNLOADS_DIR = Path.home() / "Downloads"
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,64 @@ def setup_path(datapath: str, build_path: str, subj: str) -> PatientSetup:
         maps=maps,
         masks=masks,
     )
+
+
+def unzip_to_datapath(
+    datapath: str,
+    ZIP_FILENAME: str,
+) -> Path:
+    """Copy a downloaded ZIP into datapath and extract it there if needed."""
+    target = Path(datapath)
+    if target.exists():
+        if not target.is_dir():
+            raise NotADirectoryError(f"DICOM path is not a folder: {target}.")
+        print(f"DICOM folder already exists; skipping ZIP extraction: {target}")
+        return target
+
+    archive_name = ZIP_FILENAME
+    archive_path = Path(archive_name)
+    if (
+        not archive_name
+        or archive_path.name != archive_name
+        or archive_path.suffix.lower() != ".zip"
+    ):
+        raise ValueError("ZIP_FILENAME must be the name of a .zip file.")
+
+    downloaded_zip = DOWNLOADS_DIR / archive_name
+    if not downloaded_zip.is_file():
+        raise FileNotFoundError(
+            f"Could not find {archive_name!r} in the Downloads folder "
+            f"{DOWNLOADS_DIR}."
+        )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(
+        tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent)
+    )
+    try:
+        staged_zip = staging_dir / archive_name
+        shutil.copy2(downloaded_zip, staged_zip)
+        extracted_dir = staging_dir / "contents"
+        extracted_dir.mkdir()
+
+        with zipfile.ZipFile(staged_zip) as archive:
+            resolved_root = extracted_dir.resolve()
+            for member in archive.infolist():
+                member_path = (extracted_dir / member.filename).resolve()
+                if not member_path.is_relative_to(resolved_root):
+                    raise ValueError(
+                        f"ZIP contains a path outside the target folder: "
+                        f"{member.filename!r}."
+                    )
+            archive.extractall(extracted_dir)
+
+        shutil.copy2(staged_zip, extracted_dir / archive_name)
+        os.replace(extracted_dir, target)
+    finally:
+        shutil.rmtree(staging_dir)
+
+    print(f"Copied and extracted {archive_name!r} to {target}.")
+    return target
 
 
 def get_dicom_patient_id(datapath: str) -> str:
