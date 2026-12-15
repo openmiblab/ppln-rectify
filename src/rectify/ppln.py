@@ -1,15 +1,16 @@
-import template as ppln
-from template.utils import pipe
+from miblab import pipe
 
-PIPELINE = 'template'
+import rectify as ppln
 
-def run(build):
-    
-    ppln.stage_1_hello_world.run(build)
-    ppln.stage_2_hello_world_back.run(build)
+
+PIPELINE = 'rectify'
+
+
+def run(build, logfile):
+    ppln.stage_1_download.run(build, logfile)
+    ppln.stage_2_data_harmonization.run(build, logfile)
 
 
 if __name__=='__main__':
-
-    BUILD = r"C:\Users\md1spsx\Documents\Data\template"
-    pipe.run_script(run, BUILD, PIPELINE)
+    BUILD = r"C:\Users\md1spsx\Documents\Data\rectify"
+    pipe.run_ppln(run, BUILD, PIPELINE)
