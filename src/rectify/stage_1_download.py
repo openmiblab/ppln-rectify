@@ -11,10 +11,17 @@ from miblab_data.xnat import download_series
 PIPELINE = 'rectify'
 
 
-DOWNLOAD = {
+DOWNLOAD_ALL = {
     'all_rectify_patients':{
         'project_id': "RECTIFY",
-        #'subject_label':"RECTIFY_001",
+        "attr": {}, # download all    
+    },
+}
+
+DOWNLOAD_SUBJECT = {
+    'all_rectify_patients':{
+        'project_id': "RECTIFY",
+        'subject_label':"RECTIFY_001",
         "attr": {}, # download all
         # 'attr': {
         #     "series_description": [
@@ -26,13 +33,27 @@ DOWNLOAD = {
     },
 }
 
+DOWNLOAD_SEQUENCES = {
+    'all_rectify_patients':{
+        'project_id': "RECTIFY",
+        #'subject_label':"RECTIFY_001",
+        'attr': {
+            "series_description": [
+                'COR SSFSE',
+                'Ax SSFSE', 
+                'Sag T2 frFSE',
+            ]
+        }      
+    },
+}
+
 
 def run(build, logfile):
 
     dir_output = pipe.stage_output_dir(build, PIPELINE, __file__)
     dir_ppln = Path(__file__).resolve().parents[2]
 
-    for group, props in DOWNLOAD.items():
+    for group, props in DOWNLOAD_ALL.items():
         logging.info(f"Start downloading {group}.")
         try:
             download_series(
