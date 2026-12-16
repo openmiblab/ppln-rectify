@@ -8,6 +8,7 @@ import dbdicom as db
 import dcmri as dc
 
 from miblab import pipe
+from rectify.utils.DCE import compute_descriptive_dce_maps
 
 
 PIPELINE = 'rectify'
@@ -34,3 +35,21 @@ if __name__ == '__main__':
     build = r"C:\Users\md1spsx\Documents\Data"
     pipe.run_stage(run, build, PIPELINE, __file__)
 
+"""
+ # Loop over all harmonized DCE studies, dce merged wth vfa
+    dce_studies = []
+    seen_studies = set()
+    for series in db.series(dir_input, desc='3D-DCE'):
+        study = tuple(series[1:3])
+        if study not in seen_studies:
+            seen_studies.add(study)
+            dce_studies.append(study)
+
+    for patient_id, visit in dce_studies:
+        data = [dir_input, patient_id, visit]
+        maps = [dir_output, patient_id, visit]
+        try:
+            compute_descriptive_dce_maps(data, maps)
+        except ValueError as exc:
+            logging.error("Could not compute descriptive DCE maps: %s", exc)
+"""
