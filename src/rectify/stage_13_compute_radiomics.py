@@ -23,8 +23,8 @@ def _study_name(series):
 
 def run(build, logfile):
     dir_r1s0 = os.path.join(build, PIPELINE, "stage_07_r1s0_maps_whole")
-    dir_adc = os.path.join(build, PIPELINE, "stage_3_describe_dce")
-    dir_organs = os.path.join(build, PIPELINE, "stage_5_autosegment_organs")
+    dir_adc = os.path.join(build, PIPELINE, "stage_03_describe_dce")
+    dir_organs = os.path.join(build, PIPELINE, "stage_05_autosegment_organs")
     dir_tumour = os.path.join(build, PIPELINE, "stage_08_segment_tumourht")
     dir_lymph_nodes = os.path.join(
         build, PIPELINE, "stage_09_segment_lymphnodes"

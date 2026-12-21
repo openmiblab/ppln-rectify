@@ -13,8 +13,8 @@ PIPELINE = "rectify"
 
 
 def run(build, logfile):
-    dir_input = os.path.join(build, PIPELINE, "stage_2_data_harmonization")
-    dir_maps = os.path.join(build, PIPELINE, "stage_3_describe_dce")
+    dir_input = os.path.join(build, PIPELINE, "stage_02_data_harmonization")
+    dir_maps = os.path.join(build, PIPELINE, "stage_03_describe_dce")
     if not os.path.exists(dir_input):
         raise FileNotFoundError(f"{dir_input} does not exist.")
     if not os.path.exists(dir_maps):

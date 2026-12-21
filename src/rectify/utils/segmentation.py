@@ -361,13 +361,13 @@ def _save_slice_grid(image_vol, overlays, save_as, title):
 def save_segmentation_overlays(build):
     """Create mask-over-image slice grids in buildpath."""
     dir_input_data = os.path.join(
-        build, _OVERLAY_PIPELINE, 'stage_2_data_harmonization'
+        build, _OVERLAY_PIPELINE, 'stage_02_data_harmonization'
     )
     dir_input_r1 = os.path.join(
         build, _OVERLAY_PIPELINE, 'stage_07_r1s0_maps_whole'
     )
     dir_input_organs = os.path.join(
-        build, _OVERLAY_PIPELINE, 'stage_5_autosegment_organs'
+        build, _OVERLAY_PIPELINE, 'stage_05_autosegment_organs'
     )
     dir_input_tumour = os.path.join(
         build, _OVERLAY_PIPELINE, 'stage_08_segment_tumourht'

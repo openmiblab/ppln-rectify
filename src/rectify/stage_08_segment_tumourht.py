@@ -13,7 +13,7 @@ PIPELINE = 'rectify'
 
 
 def run(build, logfile):
-    dir_input_data = os.path.join(build, PIPELINE, 'stage_2_data_harmonization')
+    dir_input_data = os.path.join(build, PIPELINE, 'stage_02_data_harmonization')
     dir_input_maps = os.path.join(build, PIPELINE, 'stage_07_r1s0_maps_whole')
     dir_output = pipe.stage_output_dir(build, PIPELINE, __file__)
     for dir_input in (dir_input_data, dir_input_maps):

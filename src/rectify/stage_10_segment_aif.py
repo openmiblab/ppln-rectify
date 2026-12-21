@@ -11,7 +11,7 @@ PIPELINE = 'rectify'
 
 
 def run(build, logfile):
-    dir_input_maps = os.path.join(build, PIPELINE, 'stage_3_describe_dce')
+    dir_input_maps = os.path.join(build, PIPELINE, 'stage_03_describe_dce')
     dir_output = pipe.stage_output_dir(build, PIPELINE, __file__)
     if not os.path.exists(dir_input_maps):
         logging.error(f"{dir_input_maps} does not exist")
