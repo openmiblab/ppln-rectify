@@ -6,6 +6,7 @@ import numpy as np
 import os
 import miblab
 import numpyradiomics as npr
+import dcmri as dc
 import matplotlib.pyplot as plt
 from numpyradiomics import dro
 from numpyradiomics import firstorder

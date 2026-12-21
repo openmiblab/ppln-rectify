@@ -11,7 +11,13 @@ import dcmri as dc
 from collections import defaultdict
 
 
-def draw_mask(array: np.ndarray, mask=None, name='ROI', contrast_limits=None) -> np.ndarray: #drawing the mask is kept the same: useful for all types of images
+def draw_mask(
+    array: np.ndarray,
+    mask=None,
+    name='ROI',
+    contrast_limits=None,
+    brush_size=None,
+) -> np.ndarray:
     # Ensure it's a numpy array
     array = np.asarray(array).T
 
@@ -24,8 +30,13 @@ def draw_mask(array: np.ndarray, mask=None, name='ROI', contrast_limits=None) ->
     viewer = napari.Viewer() # start the napari viewer
     viewer.add_image(array, name='Data', blending="additive", contrast_limits=contrast_limits) #putting in bare minimum for variables
     labels_layer = viewer.add_labels(mask, name=name) # add an empty labels layer for drawing/segmentation
+    viewer.layers.selection.active = labels_layer
+    labels_layer.mode = 'paint'
+    if brush_size is not None:
+        labels_layer.brush_size = brush_size
     napari.run()  # start napari
     mask = (labels_layer.data > 0).astype(np.uint16) #extract mask only after closing napari
+    viewer.close()
     return mask.T
 
 
@@ -117,7 +128,7 @@ def compute_descriptive_dce_maps(data, maps):
 
     print('Finished computing descriptive maps. Maps are saved in the MAPS series.')
 
-def draw_arterial_inputs_notebook(maps, masks):
+def draw_arterial_inputs_notebook(maps, masks, notebook=True):
 
     # Draw right heart and pulmonary artery on SEmax
     ref_series = maps + ['SEmax']
@@ -134,7 +145,14 @@ def draw_arterial_inputs_notebook(maps, masks):
 
     # Draw AIF
     roi = 'pulmonary_artery'
-    mask_array = draw_mask_notebook(ref_vol.values, name=roi, brush_size=2)
+    if notebook:
+        mask_array = draw_mask_notebook(
+            ref_vol.values, name=roi, brush_size=2
+        )
+    else:
+        mask_array = draw_mask(
+            ref_vol.values, name=roi, brush_size=2
+        )
     mask_vol = (mask_array, ref_vol.affine)
     mask_series = masks + [roi]
     db.delete(mask_series, not_exists_ok=True)

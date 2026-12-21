@@ -1,6 +1,17 @@
 from . import (
-    stage_1_download,
-    stage_2_data_harmonization,
-    stage_3_describe_dce,
-    stage_4_dce_overlay
+    stage_01_download,
+    stage_02_data_harmonization,
+    stage_03_describe_dce,
+    stage_04_dce_overlay,
+    stage_05_autosegment_organs,
+    stage_06_edit_autosegmentations,
+    stage_07_r1s0_maps_whole,
+    stage_08_segment_tumourht,
+    stage_09_segment_lymphnodes,
+    stage_10_segment_aif,
+    stage_11_segmentation_overlay,
+    stage_12_compute_adc,
+    stage_13_compute_radiomics,
+    stage_14_radiomics_hist,
+    stage_15_biomarkers_table,
 )

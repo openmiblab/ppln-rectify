@@ -59,7 +59,7 @@ def run(build, logfile):
                     db.copy(series, clean_series)
 
 
-if __name__ == '__main__':
-    build = r"C:\Users\md1spsx\Documents\Data"
-    pipe.run_stage(run, build, PIPELINE, __file__)
+if __name__=='__main__':
+    BUILD = r"C:\Users\cmq26nc\neoadj\venvs\rectify\results_03\Patient_03_02"
+    pipe.run_ppln(run, BUILD, PIPELINE)
 
