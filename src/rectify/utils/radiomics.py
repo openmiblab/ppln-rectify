@@ -241,14 +241,21 @@ def r1s0_hist(voxel_data_path, imagepath, study_name):
 
 def export_radiomics_table(results_dir, csv_path):
     """Display and export a combined feature table for all saved studies."""
+    if isinstance(results_dir, (str, os.PathLike)):
+        results_dirs = [results_dir]
+    else:
+        results_dirs = list(results_dir)
+
     result_paths = sorted(
-        os.path.join(results_dir, name)
-        for name in os.listdir(results_dir)
+        os.path.join(directory, name)
+        for directory in results_dirs
+        for name in os.listdir(directory)
         if name.endswith("_radiomics.json")
     )
     if not result_paths:
         raise FileNotFoundError(
-            f"No radiomics result JSON files found in {results_dir}."
+            "No radiomics result JSON files found in "
+            f"{', '.join(map(os.fspath, results_dirs))}."
         )
 
     rows = []

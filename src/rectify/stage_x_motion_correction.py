@@ -1,1 +1,1 @@
-#call dce and vfa motion correction here
+#call dce and vfa motion correction here, could possibly be step 3, maybe make it optional with user input

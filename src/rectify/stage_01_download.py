@@ -7,8 +7,6 @@ from pathlib import Path
 from miblab import pipe
 from miblab_data.xnat import download_series
 
-DATAPATH = Path(r"C:\Users\cmq26nc\neoadj\venvs\ppln-rectify\scans\Patient_03")
-
 
 PIPELINE = 'rectify'
 
@@ -50,9 +48,9 @@ DOWNLOAD_SEQUENCES = {
 }
 
 
-def run(build, logfile):
+def run(build, logfile, datapath):
 
-    dir_output = DATAPATH
+    dir_output = Path(datapath)
     dir_ppln = Path(__file__).resolve().parents[2]
 
     for group, props in DOWNLOAD_SUBJECT.items():
@@ -81,5 +79,10 @@ def run(build, logfile):
 
 
 if __name__=='__main__':
-    BUILD = r"C:\Users\cmq26nc\neoadj\venvs\rectify\results_03\Patient_03_02"
-    pipe.run_ppln(run, BUILD, PIPELINE)
+    from rectify.ppln import BUILD, DATAPATH
+
+    pipe.run_ppln(
+        lambda build, logfile: run(build, logfile, DATAPATH),
+        BUILD,
+        PIPELINE,
+    )

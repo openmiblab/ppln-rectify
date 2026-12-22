@@ -13,8 +13,6 @@ import dbdicom as db
 
 from miblab import pipe
 
-from .stage_01_download import DATAPATH
-
 
 PIPELINE = 'rectify'
 
@@ -27,9 +25,9 @@ def _copy_series(source, clean_study, all_clean_series):
         db.copy(series, clean_series)
 
 
-def run(build, logfile):
+def run(build, logfile, datapath):
     dir_output = pipe.stage_output_dir(build, PIPELINE, __file__)
-    downloadpath = DATAPATH / 'RECTIFY'
+    downloadpath = Path(datapath) / 'RECTIFY'
     if not os.path.exists(downloadpath):
         return
 
@@ -69,6 +67,11 @@ def run(build, logfile):
 
 
 if __name__=='__main__':
-    BUILD = r"C:\Users\cmq26nc\neoadj\venvs\rectify\results_03\Patient_03_02"
-    pipe.run_ppln(run, BUILD, PIPELINE)
+    from rectify.ppln import BUILD, DATAPATH
+
+    pipe.run_ppln(
+        lambda build, logfile: run(build, logfile, DATAPATH),
+        BUILD,
+        PIPELINE,
+    )
 

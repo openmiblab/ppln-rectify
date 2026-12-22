@@ -9,7 +9,6 @@ import os
 import re
 
 import dbdicom as db
-import miblab
 import matplotlib.pyplot as plt
 import napari
 import numpy as np
@@ -42,7 +41,9 @@ def autosegment_colorectal(maps, masks):
     ref_series = maps + ['Sb']
     ref_vol = db.volume(ref_series) 
 
+    import nibabel as nib
     from totalsegmentator.map_to_binary import class_map
+    from totalsegmentator.python_api import totalsegmentator
 
     total_mr_labels = class_map['total_mr']
     for label_value, expected_name in _TOTAL_MR_STRUCTURES.items():
@@ -53,16 +54,22 @@ def autosegment_colorectal(maps, masks):
                 f"expected {expected_name!r}."
             )
 
-    label_vol = miblab.totseg(ref_vol, cutoff=0.01, task='total_mr', device='cpu')
+    input_vol = nib.Nifti1Image(np.asarray(ref_vol.values), ref_vol.affine)
+    label_vol = totalsegmentator(
+        input_vol, ml=True, task='total_mr', device='cpu'
+    )
+    label_arr = np.asarray(label_vol.dataobj).astype(np.int16, copy=False)
     total_mr_series = masks + ['total_mr']
     db.delete(total_mr_series, not_exists_ok=True) 
     if not db.series(masks[:3]):
         db.delete(masks[:3], not_exists_ok=True)
-    db.write_volume(label_vol, total_mr_series, ref=ref_series)
+    db.write_volume(
+        (label_arr, label_vol.affine), total_mr_series, ref=ref_series
+    )
 
     for label_value in _TOTAL_MR_STRUCTURES:
         mask_name = total_mr_labels[label_value]
-        mask_arr = (np.asarray(label_vol.values) == label_value).astype(np.int16)
+        mask_arr = (label_arr == label_value).astype(np.int16)
         mask_series = masks + [mask_name]
         db.delete(mask_series, not_exists_ok=True) 
         db.write_volume((mask_arr, label_vol.affine), mask_series, ref=ref_series)

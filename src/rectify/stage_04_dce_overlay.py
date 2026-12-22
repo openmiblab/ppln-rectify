@@ -58,6 +58,7 @@ def run(build, logfile):
     
 
 if __name__=='__main__':
-    BUILD = r"C:\Users\cmq26nc\neoadj\venvs\rectify\results_03\Patient_03_02"
+    from rectify.ppln import BUILD
+
     pipe.run_ppln(run, BUILD, PIPELINE)
 
